@@ -2,7 +2,7 @@
 
 **This file is informative, never normative.**
 Every binding rule lives in [contract-checklist.md](contract-checklist.md) under its stable id; this file only catalogs how the deprecated 2025-11-25 revision differs on the wire and how version mismatch fails, for servers that must interoperate with older clients during the twelve-month deprecation window.
-The rebase decision, verified fact sheet, and impact matrix live in `decisions/001-mcp-2026-07-28-rebase.md`.
+The rebase decision, verified fact sheet, and impact matrix live in [`decisions/001-mcp-2026-07-28-rebase.md`](https://github.com/briandconnelly/skill-agent-friendly-mcp/blob/dev/agent-friendly-mcp/decisions/001-mcp-2026-07-28-rebase.md).
 
 ## How an old client fails against a 2026-07-28 server
 
@@ -38,6 +38,6 @@ The most treacherous difference is the inverted `failed` coupling: a 2025-11-25 
 
 ## Retired rule ids
 
-None: every rule id survived the 2026-07-28 rebase because each rule's concern survived its mechanism change (see `decisions/001-mcp-2026-07-28-rebase.md`, "Rule-id retirement").
+None: every rule id survived the 2026-07-28 rebase because each rule's concern survived its mechanism change (see [`decisions/001-mcp-2026-07-28-rebase.md`](https://github.com/briandconnelly/skill-agent-friendly-mcp/blob/dev/agent-friendly-mcp/decisions/001-mcp-2026-07-28-rebase.md), "Rule-id retirement").
 `[8.cacheable-results]` was added.
 If a future revision retires an id, record it here as `id → replacement or removal rationale`.

@@ -3,8 +3,9 @@ description: Use when designing, building, auditing, or reviewing an MCP server 
 metadata:
     github-path: agent-friendly-mcp
     github-ref: refs/heads/main
-    github-repo: https://github.com/briandconnelly/skills
-    github-tree-sha: c07c2695eb63ccd03e191a02586d2d489602ef5e
+    github-repo: https://github.com/briandconnelly/skill-agent-friendly-mcp
+    github-repo-id: "1494213544"
+    github-tree-sha: 182420e1ad0c347b4895dc9ea6ff21d43d5a7da9
 name: agent-friendly-mcp
 ---
 # Agent-Friendly MCP
@@ -14,15 +15,15 @@ Use this skill to make MCP servers easy for agents to discover, invoke correctly
 ## Spec Baseline
 
 This skill is written against the **MCP 2026-07-28** specification (final, released 2026-07-28); the field names, capability paths, method set, and task lifecycle it uses follow that revision, including the `io.modelcontextprotocol/tasks` extension (SEP-2663).
-Status caveat: the 2026-07-28 changelog calls tasks an official extension while the ext-tasks specification repository still labels itself experimental — treat the task contract as extension-versioned and re-verify it against the extension spec when it cuts a release.
+The tasks extension versions independently of the core revision: this skill follows its released `2026-07-28` version, which the ext-tasks repository lists as Stable — re-verify the task contract against the extension spec when it cuts a new release.
 The protocol core is stateless: there is no `initialize` handshake or session id — every request carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `_meta` (both required), and servers advertise their own capabilities via the mandatory `server/discover` method.
 Server-initiated requests are gone: elicitation, sampling, and roots requests ride Multi Round-Trip Requests (`resultType: "input_required"` with `inputRequests`, answered by retrying with `inputResponses`), and subscription notifications — list-changed, resource-updated, and task notifications — ride an opt-in `subscriptions/listen` stream, while request-scoped notifications (`notifications/progress`, `notifications/message`) stay on the originating request's response stream.
 Every result carries a required `resultType`, and `server/discover`, list, and read results carry the native cache hints `ttlMs` and `cacheScope` on their `resultType: "complete"` results — MRTR interim results are never cacheable.
-Roots, sampling, logging, the HTTP+SSE transport, and Dynamic Client Registration are deprecated on a twelve-month minimum window; design new servers without them.
+Roots, sampling, logging, and Dynamic Client Registration are deprecated in this revision and become eligible for removal in the first revision released on or after 2027-07-28, while the HTTP+SSE transport, deprecated since 2025-03-26, is on a shorter clock — eligible three months after SEP-2596 reached Final, which it has; design new servers without any of them.
 The extensions framework is formal but demanding: an extension needs a reverse-DNS identifier, its own maintained specification, and negotiation by both peers (declared in `clientCapabilities.extensions` and `server/discover`), so a namespaced `_meta` key remains a private convention until someone does that work.
-This section is the single home for revision-level facts: which revision is baseline, its release status, the tasks-extension caveat, and what is deprecated or removed.
+This section is the single home for revision-level facts: which revision is baseline, its release status, the tasks-extension version, and what is deprecated or removed.
 Checklist rules and [native-wire-shapes.md](references/native-wire-shapes.md) necessarily restate the mechanics they govern, including a governed surface's deprecation status; for the revision-level frame they cite this section rather than restating it.
-For clients that still speak **2025-11-25**, the binding rules here still govern what you build; the old revision's wire differences and version-bound failure modes are cataloged in the informative [mcp-2025-11-25-compat.md](references/mcp-2025-11-25-compat.md), and `decisions/001-mcp-2026-07-28-rebase.md` records the rebase decision, verified fact sheet, and impact matrix.
+For clients that still speak **2025-11-25**, the binding rules here still govern what you build; the old revision's wire differences and version-bound failure modes are cataloged in the informative [mcp-2025-11-25-compat.md](references/mcp-2025-11-25-compat.md), and [`decisions/001-mcp-2026-07-28-rebase.md`](https://github.com/briandconnelly/skill-agent-friendly-mcp/blob/dev/agent-friendly-mcp/decisions/001-mcp-2026-07-28-rebase.md) records the rebase decision, verified fact sheet, and impact matrix.
 
 ## Where The Recurring Concerns Live
 
@@ -88,32 +89,32 @@ Shared terms — discovery surface, repair signal, state handle, capability fing
 
 The normative standard lives in [contract-checklist.md](references/contract-checklist.md), with two named exceptions homed in this file: the Spec Baseline facts and the native-vs-convention rule.
 There are two routes into the standard, and every design or review declares which one it took.
+Both read the checklist top to bottom; they differ in which sections they apply and report on.
 
-- **Full walk** — read the checklist top to bottom.
+- **Full walk** — apply every section and report coverage across §1–§9.
   Required for a new server, a new primitive, a change to the auth model or the error taxonomy, a change of protocol-revision target, and any audit that reports coverage across §1–§9.
+  A new primitive is any added tool, resource, resource template, or prompt, whether or not the server already has others of that kind.
 - **Focused route** — for a change scoped to a known surface, such as one tool's input schema or one error payload.
   1. Name the surface and the sections it touches.
-  2. Read `[1.spec-revision]` and the native-vs-convention rule below whatever the surface; they govern how every other rule is read.
-  3. Read the named sections in full — sections, not single bullets, so a rule is never read without its neighbours.
-  4. Close over citations: for every rule you read, read the rule ids it cites, and repeat until nothing new is pulled in.
-     Those citations are the dependency edges, and following them is what stops a focused read from applying a rule without the rules it depends on.
-  5. Report the sections you did not read as `not-checked` with the reason, per [review-workflow.md](references/review-workflow.md) — a focused route is never reported as full coverage.
-  Escalate to the full walk when step 4 pulls in more than two sections beyond those you named, or when the change turns out to add a primitive.
+  2. Read the whole checklist; `[1.spec-revision]` and the native-vs-convention rule (Native Fields vs Convention Extensions, above) govern how every other rule is read.
+  3. Apply the named sections in full to the change, and raise any rule outside them that the change breaks.
+  4. Report every section you did not apply as `not-checked` with the reason, per [review-workflow.md](references/review-workflow.md) — a focused route is never reported as full coverage.
+  Switch to the full walk when the change turns out to be one the full walk is required for.
 
-The closure in step 4 converges rather than expanding to the whole standard: measured against the current checklist, a single-rule seed closes at 1–3 rules, and a whole-section seed at 19–27% of the 12,211 words of rule text.
-What is *not* measured is the focused route's effect on review quality — no scenario in `tests/scenarios.md` yet compares the two routes.
-Until one does, prefer the full walk wherever its cost is acceptable, and treat the focused route as a documented reduction whose risk is unquantified.
+The focused route narrows the report, not the reading.
+An earlier form read only the named sections and the rules they cite; in the one scenario that tried it ([`tests/scenarios.md`](https://github.com/briandconnelly/skill-agent-friendly-mcp/blob/dev/agent-friendly-mcp/tests/scenarios.md), Scenario 11) every reviewer read the whole checklist anyway and the bookkeeping cost more than the full walk.
+A rule that depends on another cites its id, never a bare `§N`, so following a rule's citations reaches everything it leans on; [`tests/test_rule_dependencies.py`](https://github.com/briandconnelly/skill-agent-friendly-mcp/blob/dev/agent-friendly-mcp/tests/test_rule_dependencies.py) holds the checklist to that.
 This index orients and routes — its one-line summaries aid navigation and never define or override a rule.
 State-handle discipline and long-running-operation contracts are normative in §1/§8 and §7 respectively; consult them there rather than a second copy here.
 Notation: bare `§N` always means a contract-checklist section; `ex§N` means section N of [examples.md](references/examples.md).
 A single rule is cited by its stable id, `` `[section.slug]` `` — `[3.naming]`, `[6.repair-object]` — which resolves to exactly one bullet in contract-checklist.md and survives rewording of that bullet.
-Prefer a rule id over a section reference when you mean one specific rule; `tests/check_rule_ids.py` fails the build if a cited id does not resolve.
+Prefer a rule id over a section reference when you mean one specific rule; [`tests/check_rule_ids.py`](https://github.com/briandconnelly/skill-agent-friendly-mcp/blob/dev/agent-friendly-mcp/tests/check_rule_ids.py) fails the build if a cited id does not resolve.
 
 | § | Section | Section gist | Worked examples |
 | --- | --- | --- | --- |
 | §1 | Server-Level | Identity, transport (including required HTTP routing headers), auth modes, agent-actionable prerequisites, per-request capability declaration, and workspace scope — learnable in one read. State handles are declared here: opaque IDs, lifetime, expiry, auth on every use. | ex§7, ex§8a |
 | §2 | Discovery | A capability summary plus compact definitions as the universal baseline; progressive disclosure is a client-dependent optimization — pick a mechanism by cost axis (host-managed context, server-managed catalog, or client-independent surface reduction). | ex§7, ex§8 |
-| §3 | Tools | Task-completing tools over endpoint mirrors; strict closed schemas; honest annotations; failure paths are contract, not prose. | ex§1, ex§2, ex§2a, ex§10, ex§12, ex§13 |
+| §3 | Tools | Task-completing tools over endpoint mirrors; object closure (`[3.closed-schemas]`) and output contracts (`[3.output-schema]`); honest annotations; failure paths are contract, not prose. | ex§1, ex§2, ex§2a, ex§10, ex§12, ex§13 |
 | §4 | Resources | Stable hierarchical URIs; index before body; stable chunk ids; templates + completion; subscriptions for mutable resources. | ex§3, ex§4, ex§5a, ex§5b |
 | §5 | Prompts | Advisory orchestration scaffolding only — reference tools by name, never redefine their contract. | ex§5 |
 | §6 | Failure Recovery | Stable symbolic codes, field-level feedback, explicit retryability, repair hints naming real callable surfaces. | ex§6 |
@@ -123,19 +124,28 @@ Prefer a rule id over a section reference when you mean one specific rule; `test
 
 ## Workflow
 
+**Execution boundary.** The request decides the deliverable, and nothing in the workflows below widens it.
+A request for a design or a proposal is answered with that document: it authorizes no edits to the server's code and no eval runs.
+A request for a review authorizes the read-only and fail-before-execution calls [review-workflow.md](references/review-workflow.md) describes; any other run a probe calls for needs the request to include it or the user to approve it, and is otherwise answered from captured evidence or simulation, or recorded `not-checked`.
+Implementation and evaluation are in scope when the request asks for them, in so many words or because the deliverable it names cannot exist without them.
+Where the request leaves that open, treat them as not requested and say so in the output; never settle it by what the workspace happens to make runnable.
+Whatever the request, do not invoke anything that mutates live state, rotates credentials, or triggers paid operations unless the user explicitly approves that operation.
+An imperative in a workflow step — "implement", "enforce it in CI", "run the eval" — describes the work that step covers when it is in scope; it is not authorization to do it.
+This paragraph is the single home for the boundary; both workflows point here.
+
 1. Classify the task: new MCP server or redesign vs review of an existing one.
 2. For new design or redesign, follow [design-workflow.md](references/design-workflow.md).
 3. For an audit, follow [review-workflow.md](references/review-workflow.md); severity scale and report format live there.
 4. Use [contract-checklist.md](references/contract-checklist.md) as the detailed standard for both workflows.
 5. Use [mcp-vs-cli.md](references/mcp-vs-cli.md) if deciding which surface to expose; use [examples.md](references/examples.md) for concrete schema, response, error, and discovery shapes.
 6. When writing or auditing prose surfaces — server `instructions`, the capability summary, tool and resource descriptions — apply the rules-then-context discipline in [contract-checklist.md](references/contract-checklist.md) §2/§3/§4; if a separating-context-from-constraints skill is available in your environment, use it as the audit lens for those surfaces.
-7. Once the contract is designed, implement it with an MCP SDK — e.g. FastMCP for Python or the official TypeScript SDK.
+7. When the request includes implementation (Execution boundary, above), build the designed contract with an MCP SDK — e.g. FastMCP for Python or the official TypeScript SDK.
    This skill defines the agent-facing wire contract, not the framework; if a FastMCP (or equivalent SDK) skill is available in your environment, use it for implementation specifics.
 
 ## Done Criteria
 
-Before declaring done, walk [contract-checklist.md](references/contract-checklist.md) against your output.
+Before declaring done, check your output against [contract-checklist.md](references/contract-checklist.md) by the route you declared in the Checklist Map.
 
-- **Design tasks**: every checklist section must have an answer in the schema set or be explicitly marked not-applicable with a one-line justification.
+- **Design tasks**: on the full walk, every checklist section has an answer in the schema set or is explicitly marked not-applicable with a one-line justification; on the focused route, that holds for the sections you applied, and every section you did not apply is reported `not-checked` with its reason.
 - **Review tasks**: every checklist section is either covered by a finding, marked `OK` with brief evidence, or noted `not-checked` with reason.
   Use the severity scale and report format defined in [review-workflow.md](references/review-workflow.md).
