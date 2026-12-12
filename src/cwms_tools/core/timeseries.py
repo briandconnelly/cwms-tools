@@ -312,11 +312,27 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def parse_point_timestamp(point: dict[str, Any]) -> datetime | None:
+    """Parse a raw point's ISO `timestamp` to an aware datetime, or `None`.
+
+    Naive timestamps are assumed UTC so aware and naive points stay mutually
+    comparable (CWMS emits `...Z`, but a mixed feed must not raise or misorder).
+    """
+    timestamp = point.get("timestamp")
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     valid = [v for v in values if v.get("value") is not None and v.get("timestamp")]
     if not valid:
         return None
-    return max(valid, key=lambda v: v["timestamp"])
+    return max(valid, key=lambda v: parse_point_timestamp(v) or datetime.min.replace(tzinfo=UTC))
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:

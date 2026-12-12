@@ -11,7 +11,7 @@ import cwms
 import pytest
 import responses
 
-from cwms_tools.core import session, values
+from cwms_tools.core import session, timeseries, values
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 
@@ -1408,3 +1408,13 @@ def test_require_window_rejects_naive_datetime() -> None:
         values.require_window(datetime(2026, 5, 17), datetime(2026, 5, 18, tzinfo=UTC))
     assert ex.value.envelope.code is ErrorCode.INVALID_FIELD
     assert _details(ex.value).field == "begin"
+
+
+def test_subsecond_order():
+    early = {"timestamp": "2025-01-01T00:00:00Z", "value": 4}
+    late = {"timestamp": "2025-01-01T00:00:00.500Z", "value": 7}
+    points = [late, early]
+    summary = values._summarize(points)
+    assert summary is not None
+    assert (summary["first"], summary["last"], summary["delta"]) == (4, 7, 3)
+    assert timeseries._latest_point(points) == late
