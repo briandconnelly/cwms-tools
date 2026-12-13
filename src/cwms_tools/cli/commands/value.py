@@ -127,7 +127,9 @@ def get(
 
     With multiple ids the response is a batch envelope: per-item results
     land inline, `partial: true` is set when any item failed, and the
-    process exits non-zero on partial failure.
+    process exits non-zero on partial failure. Every id is syntax-checked
+    before any fetch: a malformed id aborts the whole command with exit 2, a
+    structured error on stderr and empty stdout, and no upstream calls.
 
     Example: `cwms-tools value get NWDP/UBLW_S1-D21,0ft/Temp-Water --unit SI`
     """
@@ -135,10 +137,12 @@ def get(
     ok_count = 0
     failed_count = 0
     last_exit_code = 0
-    for spec in id_specs:
-        # A malformed id is a whole-command usage error: `_parse_id` emits the
-        # envelope to stderr and exits before any aggregate is written.
-        office, name, parameter = _parse_id(spec)
+    # A malformed id is a whole-command usage error: `_parse_id` emits the
+    # envelope to stderr and exits before any aggregate is written. Parse every
+    # id (syntax only) before the first producer call so a bad id anywhere
+    # costs zero network calls (#228).
+    parsed = [(spec, *_parse_id(spec)) for spec in id_specs]
+    for spec, office, name, parameter in parsed:
         try:
             # Each batch item gets its own per-call budget (#220).
             window = timeutil.window_from_hours(window_hours)
