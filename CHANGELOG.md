@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `with_status` threshold lookups are now single-flight and run under the worker ceiling
+  (#238, completing #220). Repeated or concurrent calls for the same
+  `(office, location, parameter, unit, instant)` share one raw lookup instead of
+  starting one thread each (each caller still classifies its own observation); all
+  upstream requests, including those background lookups, share the
+  `CWMS_TOOLS_WORKERS` permit pool; at most 4 distinct lookups run at once (more
+  return `timed_out` immediately); and a shared lookup runs under its own deadline.
 - History summary and latest-point selection now order points by parsed instant instead of
   comparing timestamp strings (#230), so mixed-precision (`...:00Z` vs `...:00.500Z`) or
   mixed-offset timestamps no longer misorder `first`/`last`/`delta` or the latest value.
@@ -24,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (ignored under `--isolated`; shown by `config show --resolved`). A 5xx
   `upstream_error` now carries `retry_after_ms` when the server sent `Retry-After`.
   A watchdog also cuts off slowly trickled status/header/chunk lines at the deadline. `Retry-After` values are capped at one day when parsed. The `with_status` threshold
-  wait honors the overall deadline; bounding its threads is tracked in #238.
+  wait honors the overall deadline.
 
 - `--isolated` now ignores `CWMS_TOOLS_WORKERS` and `CWMS_TOOLS_CACHE_DIR` as
   documented (worker count is resolved lazily, after flags are parsed). `--isolated`

@@ -41,7 +41,7 @@ from urllib3.exceptions import HTTPError as Urllib3HTTPError
 from urllib3.exceptions import ReadTimeoutError
 from urllib3.response import HTTPResponse as Urllib3Response
 
-from cwms_tools.core import deadline
+from cwms_tools.core import concurrency, deadline
 from cwms_tools.core.errors import retry_after_ms_from_response
 
 if TYPE_CHECKING:
@@ -237,8 +237,13 @@ class BoundedAdapter(HTTPAdapter):
         read_base = self._base_timeouts(timeout)[1]
         attempt = 0
         while True:
+            # One shared permit per in-flight attempt; released before any retry
+            # backoff so a sleeping retry never starves other callers.
+            slot = contextlib.ExitStack()
+            slot.enter_context(concurrency.upstream_slot())
             left = deadline.remaining()
             if left is not None and left <= 0:
+                slot.close()
                 raise deadline.DeadlineExceeded("per-call deadline exhausted", request=request)
             watchdog = _Watchdog(left)
             _local.watchdog = watchdog
@@ -267,12 +272,14 @@ class BoundedAdapter(HTTPAdapter):
                 pause = self._pause(attempt, None)
                 if pause is None:
                     raise
+                slot.close()
                 _sleep(pause)
                 attempt += 1
                 continue
             finally:
                 watchdog.disarm()
                 _local.watchdog = None
+                slot.close()
             if response.status_code in RETRY_STATUSES:
                 pause = self._pause(attempt, response)
                 if pause is not None:

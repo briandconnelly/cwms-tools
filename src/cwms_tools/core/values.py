@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import re
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -70,8 +71,9 @@ def get_value(
 
     - `"skipped"`: classification was not requested.
     - `"computed"`: thresholds were resolved and applied.
-    - `"timed_out"`: the upstream level lookup exceeded the budget; the
-      in-flight HTTP continues so the next invocation should warm-hit.
+    - `"timed_out"`: the upstream level lookup exceeded the budget (or too many
+      distinct lookups are pending). The shared lookup keeps running under its own
+      deadline; a retry joins it, and the cached level listing may make it faster.
     - `"unavailable"`: the lookup returned but no thresholds matched
       (could be "no levels defined" or a transient upstream failure).
 
@@ -598,6 +600,87 @@ def _bucket_key(timestamp: str, rollup: str) -> str | None:
     return floored.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@dataclass(frozen=True)
+class LevelOutcome:
+    """What happened to one applicable level during raw resolution (room for #221)."""
+
+    level_id: str
+    ok: bool
+
+
+@dataclass(frozen=True)
+class RawThresholds:
+    """Raw, observation-independent threshold resolution for one lookup key.
+
+    This is the only thing single-flight shares between callers; classification is
+    redone per caller against its own observation.
+    """
+
+    candidates: tuple[dict[str, Any], ...] = ()
+    outcomes: tuple[LevelOutcome, ...] = ()
+    listing_failed: bool = False
+
+
+#: Distinct `(office, location, parameter, unit, at)` lookups allowed in flight at once.
+#: Beyond this a new key is refused immediately (`timed_out`) rather than queued.
+MAX_PENDING_LOOKUPS = 4
+
+
+class _Flight:
+    """One in-flight raw lookup shared by every caller with the same key."""
+
+    __slots__ = ("done", "error", "result")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: RawThresholds | None = None
+        self.error: BaseException | None = None
+
+
+_flights_lock = threading.Lock()
+_flights: dict[tuple[str, str, str, str, datetime], _Flight] = {}
+
+
+def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
+    """Join the flight for `key`, starting it if absent; None when the cap refuses a new key."""
+    with _flights_lock:
+        flight = _flights.get(key)
+        if flight is not None:
+            return flight
+        if len(_flights) >= MAX_PENDING_LOOKUPS:
+            return None
+        flight = _flights[key] = _Flight()
+
+    def _target() -> None:
+        try:
+            # Shared work gets its own transport deadline, not the first caller's.
+            with deadline.scope():
+                flight.result = _resolve_raw(
+                    office=key[0], location=key[1], parameter=key[2], unit=key[3], at=key[4]
+                )
+        except BaseException as exc:
+            flight.error = exc
+        finally:
+            with _flights_lock:
+                _flights.pop(key, None)
+            flight.done.set()
+
+    # A fresh empty context: never inherit the starting caller's deadline.
+    thread = threading.Thread(
+        target=contextvars.Context().run,
+        args=(_target,),
+        name=f"cwms-tools-thresholds-{key[0]}/{key[1]}/{key[2]}",
+        daemon=True,
+    )
+    try:
+        thread.start()
+    except BaseException:
+        with _flights_lock:
+            _flights.pop(key, None)
+        raise
+    return flight
+
+
 def _resolve_thresholds_with_timeout(
     *,
     timeout: float,
@@ -608,13 +691,18 @@ def _resolve_thresholds_with_timeout(
     unit: str,
     at: datetime,
 ) -> tuple[list[dict[str, Any]], str, str]:
-    """Run the threshold lookup with a wall-clock budget.
+    """Classify `observation`, waiting at most `timeout` for the shared lookup.
 
-    Uses a daemon thread (not the bounded executor) so the in-flight
-    HTTP request doesn't block process exit when the caller hits
-    timeout. The work continues until the upstream returns or the
-    process dies; if it returns in time it writes the response to
-    cache, which makes the next invocation fast.
+    The raw threshold resolution (applicable levels and their values) is single-flight
+    per exact `(office, location, parameter, unit, at)`: concurrent or repeated callers
+    join one lookup instead of starting another. It runs on a daemon thread (so an
+    abandoned lookup never blocks process exit), its upstream requests share the
+    `CWMS_TOOLS_WORKERS` permit pool (`concurrency.upstream_slot`), and at most
+    `MAX_PENDING_LOOKUPS` distinct keys run at once; further keys return `timed_out`
+    immediately. The lookup runs under its own transport deadline, so it finishes
+    or fails on its own after a caller gives up. Only the listing (`levels.list_levels`)
+    is cached, so a finished background lookup warms the listing, not per-level values.
+    Each caller classifies against its own observation.
 
     Returns `(thresholds_active, status_class, level_lookup_status)`.
     `level_lookup_status` is one of: `computed`, `timed_out`,
@@ -623,73 +711,47 @@ def _resolve_thresholds_with_timeout(
     left = deadline.remaining()
     if left is not None and left <= 0:
         return [], "unknown", "timed_out"  # budget already spent: don't start the lookup
-    box: dict[str, Any] = {"result": None, "error": None}
-    done = threading.Event()
-
-    def _target() -> None:
-        try:
-            box["result"] = _resolve_thresholds(
-                office=office,
-                location=location,
-                parameter=parameter,
-                observation=observation,
-                unit=unit,
-                at=at,
-            )
-        except Exception as exc:
-            box["error"] = exc
-        finally:
-            done.set()
-
-    # Carry the caller's per-call deadline into the daemon thread (#220); bounding
-    # the number of such threads is tracked separately (#238).
-    thread = threading.Thread(
-        target=contextvars.copy_context().run,
-        args=(_target,),
-        name=f"cwms-tools-thresholds-{office}/{location}/{parameter}",
-        daemon=True,
-    )
-    thread.start()
-    # Never wait past the overall per-call deadline (#220).
+    flight = _start_flight((office, location, parameter, unit, at))
+    if flight is None:
+        return [], "unknown", "timed_out"  # too many distinct lookups pending
+    # Each caller stops waiting at min(its status budget, its own overall deadline).
     left = deadline.remaining()
     if left is not None:
         timeout = min(timeout, max(left, 0.0))
-    if not done.wait(timeout):
+    if not flight.done.wait(timeout):
         return [], "unknown", "timed_out"
-    if box["error"] is not None or box["result"] is None:
+    raw = flight.result
+    if flight.error is not None or raw is None:
         return [], "unknown", "unavailable"
-    thresholds, status = box["result"]
-    if not thresholds and status == "unknown":
-        # `_resolve_thresholds` returns ([], "unknown") when the upstream
-        # lookup fails, when no levels are defined, and when none yielded a
-        # usable value. Report `unavailable` and let the caller decide
-        # whether to retry.
-        return thresholds, status, "unavailable"
-    return thresholds, status, "computed"
+    status_class, thresholds = levels.classify(observation, list(raw.candidates))
+    if not thresholds and status_class == "unknown":
+        # Upstream failure, no levels defined, or none yielded a usable value.
+        # Report `unavailable` and let the caller decide whether to retry.
+        return thresholds, status_class, "unavailable"
+    return thresholds, status_class, "computed"
 
 
-def _resolve_thresholds(
+def _resolve_raw(
     *,
     office: str,
     location: str,
     parameter: str,
-    observation: float,
     unit: str,
-    at: datetime | None = None,
-) -> tuple[list[dict[str, Any]], str]:
-    """Find every level matching `<location>.<parameter>.*` and classify.
+    at: datetime,
+) -> RawThresholds:
+    """Find every level matching `<location>.<parameter>.*` and fetch its value at `at`.
 
-    One applicable revision per level id is evaluated at `at` (default now).
+    One applicable revision per level id is evaluated. Observation-independent.
     """
-    at = at or datetime.now(tz=UTC)
     try:
         rows = levels.applicable_revisions(
             levels.list_levels(office, location=location, parameter=parameter), at=at
         )
     except CwmsToolsError:
-        return [], "unknown"
+        return RawThresholds(listing_failed=True)
 
     candidates: list[dict[str, Any]] = []
+    outcomes: list[LevelOutcome] = []
     for row in rows:
         level_id = levels.level_id_of(row)
         specified = row.get("specified-level-id") or row.get("specifiedLevelId")
@@ -701,10 +763,13 @@ def _resolve_thresholds(
                 level_id, office=office, effective_date=revision, at=at, unit=unit
             )
         except CwmsToolsError:
+            outcomes.append(LevelOutcome(level_id, ok=False))
             continue
         value = level_value.get("value")
         if not isinstance(value, (int, float)):
+            outcomes.append(LevelOutcome(level_id, ok=False))
             continue
+        outcomes.append(LevelOutcome(level_id, ok=True))
         candidates.append(
             {
                 "specified_level_id": specified,
@@ -714,8 +779,27 @@ def _resolve_thresholds(
                 "source_workaround": level_value.get("source_workaround"),
             }
         )
+    return RawThresholds(candidates=tuple(candidates), outcomes=tuple(outcomes))
 
-    status_class, annotated = levels.classify(observation, candidates)
+
+def _resolve_thresholds(
+    *,
+    office: str,
+    location: str,
+    parameter: str,
+    observation: float,
+    unit: str,
+    at: datetime | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Resolve (unshared, synchronous) and classify; evaluated at `at` (default now)."""
+    raw = _resolve_raw(
+        office=office,
+        location=location,
+        parameter=parameter,
+        unit=unit,
+        at=at or datetime.now(tz=UTC),
+    )
+    status_class, annotated = levels.classify(observation, list(raw.candidates))
     return annotated, status_class
 
 
