@@ -272,7 +272,7 @@ def test_l2_lazy_init_is_thread_safe(tmp_path: Path, monkeypatch: pytest.MonkeyP
     def worker() -> None:
         barrier.wait()
         try:
-            cache.set("k", 1, ttl=60)
+            cache.get("k")  # cold readers take no stripe lock, so they race L2 init
         finally:
             cache._l2.close()  # diskcache connections are thread-local
 
@@ -393,8 +393,12 @@ class _HookedL2:
         self._inner = inner
         self.after_get: Callable[[], None] | None = None
         self.before_set: Callable[[], None] | None = None
+        self.before_get: Callable[[], None] | None = None
 
     def get(self, *args: Any, **kwargs: Any) -> Any:
+        pre, self.before_get = self.before_get, None
+        if pre is not None:
+            pre()
         result = self._inner.get(*args, **kwargs)
         hook, self.after_get = self.after_get, None
         if hook is not None:
@@ -481,6 +485,41 @@ def test_concurrent_sets_commit_both_tiers_in_one_order(
     assert not b_threads[0].is_alive()
     assert l2._inner.get("k") == "B"
     assert cache._l1.get("k") == "B"
+
+
+def test_reader_never_sees_newer_then_older_value(
+    hooked: tuple[Cache, _HookedL2],
+) -> None:
+    """A later non-overlapping get must not return an older value than an earlier get."""
+    cache, l2 = hooked
+    b_l2_done = threading.Event()
+    release = threading.Event()
+    real_l1_set = cache._l1.set
+    paused = [False]
+
+    def l1_set(key: str, value: Any, *, expire_time: float | None) -> None:
+        if paused[0] and value == "B":
+            b_l2_done.set()  # B committed L2 and is paused before updating L1
+            release.wait(5)
+        real_l1_set(key, value, expire_time=expire_time)
+
+    cache._l1.set = l1_set  # type: ignore[method-assign]
+
+    def interleave() -> None:
+        # Runs after the reader's L1 miss + snapshot, before its L2 read.
+        cache.set("k", "A", ttl=60)  # fully completes
+        paused[0] = True
+        _spawn(lambda: cache.set("k", "B", ttl=60))
+        assert b_l2_done.wait(5)
+        threading.Timer(0.3, release.set).start()  # B's set returns later
+
+    l2.before_get = interleave
+    first = cache.get("k")
+    second = cache.get("k")  # starts after `first` returned
+    release.set()
+    assert first in {"A", "B"}
+    if first == "B":
+        assert second == "B"  # old code: second == "A"
 
 
 def test_unrelated_key_not_blocked_by_slow_write(hooked: tuple[Cache, _HookedL2]) -> None:

@@ -123,20 +123,24 @@ class _LRU:
             return self._generation
 
     def get(self, key: str) -> Any | None:
+        return self.lookup(key)[0]
+
+    def lookup(self, key: str) -> tuple[Any | None, int]:
+        """Atomic `get` that also returns the generation observed with the result."""
         # Read the clock before taking the (non-reentrant) lock so an injected
         # clock can never deadlock or block other threads while the lock is held.
         now = self._clock()
         with self._lock:
             entry = self._data.get(key)
             if entry is None:
-                return None
+                return None, self._generation
             value, expire_time = entry
             # Same boundary as diskcache: an entry is live only while expire_time > now.
             if expire_time is not None and expire_time <= now:
                 self._data.pop(key, None)
-                return None
+                return None, self._generation
             self._data.move_to_end(key)
-            return value
+            return value, self._generation
 
     def _set_locked(self, key: str, value: Any, expire_time: float | None) -> None:
         self._generation += 1
@@ -185,23 +189,25 @@ class Cache:
       same key therefore commit to both tiers in the same order, so the tiers never
       disagree about which write won. Writes to keys in different stripes do not
       block each other, and readers never take a stripe lock.
-    * A `get` that misses L1 snapshots the L1 generation, reads L2 with no lock
-      held, and refills L1 only if the generation is unchanged. Any `set`,
-      `delete` or `clear` that lands in between bumps the generation, so a stale
-      L2 read can never be written back over, or resurrected after, a newer
-      write, delete or clear. The cost is a skipped refill (the next `get`
-      refills), never a wrong value.
+    * A `get` that misses L1 records the L1 generation atomically with the miss and
+      reads L2 with no lock held. If the generation is unchanged afterwards, no
+      write, delete or clear overlapped the miss: the L2 value is returned and
+      refills L1. Otherwise the read is retried once under that key's stripe lock
+      (only same-stripe writers wait), where L1 and L2 agree, so a stale L2 read is
+      never written back over or resurrected after a newer write, delete or clear,
+      and a value returned by one `get` is never followed by an older one from a
+      `get` that starts after it returns.
     * If L2 raises mid-operation, L1 is invalidated for the affected key(s) (all
       keys for `clear`, which may have removed only some L2 batches) before the
       exception propagates, so L1 never serves a value L2 no longer holds. A failed
       `set` leaves the key absent from L1 (L2 may still hold its previous value).
     * The L1 generation is global, so an unrelated write can suppress a refill
-      (a missed refill, never a wrong value).
+      (a missed refill or a locked re-read, never a wrong value).
     * The guarantee covers threads sharing one `Cache` instance, not separate
       processes sharing a cache directory (L1 is per process).
-    * A `get` concurrent with a write may return the old or new value (both are
-      linearizable outcomes); it never returns a value that was superseded
-      *before* the `get` began.
+    * Operations on one key are linearizable: a `get` concurrent with a write may
+      return the old or new value, but never a value superseded before the `get`
+      began, and never goes backwards relative to a previously returned value.
 
     Single-threaded behaviour is unchanged.
     """
@@ -256,16 +262,33 @@ class Cache:
     def get(self, key: str) -> Any | None:
         if self._bypassed():
             return None
-        hit = self._l1.get(key)
+        hit, generation = self._l1.lookup(key)
         if hit is not None:
             return hit
-        generation = self._l1.generation
-        # Refill L1 with L2's absolute expiry, not a fresh TTL, and only if no
-        # write/delete/clear landed while L2 was being read.
+        # Optimistic path, no stripe lock: read L2, then refill L1 with L2's
+        # absolute expiry (not a fresh TTL) only if L1 is provably unchanged since
+        # the miss. Unchanged generation means no write overlapped the L1 miss, and
+        # L2 is monotonic, so returning its value cannot go backwards.
         value, expire_time = self._l2.get(key, default=None, expire_time=True)
-        if value is not None:
-            self._l1.set_if_generation(key, value, expire_time=expire_time, generation=generation)
-        return value
+        if value is None:
+            unchanged = self._l1.generation == generation
+        else:
+            unchanged = self._l1.set_if_generation(
+                key, value, expire_time=expire_time, generation=generation
+            )
+        if unchanged:
+            return value
+        # Some write/delete/clear overlapped the read. L2 may be ahead of L1 (writers
+        # commit L2 first), so returning the L2 value could be followed by an older
+        # L1 value. Re-read under this key's stripe lock, where L1 and L2 agree.
+        with self._stripe(key):
+            hit, _ = self._l1.lookup(key)
+            if hit is not None:
+                return hit
+            value, expire_time = self._l2.get(key, default=None, expire_time=True)
+            if value is not None:
+                self._l1.set(key, value, expire_time=expire_time)
+            return value
 
     def set(self, key: str, value: Any, *, ttl: int | None) -> None:
         if self._bypassed():
