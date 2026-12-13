@@ -19,6 +19,7 @@ from cwms_tools.cli.commands import schema as schema_cmd
 from cwms_tools.cli.commands import value as value_cmd
 from cwms_tools.cli.commands import whoami as whoami_cmd
 from cwms_tools.cli.render import set_isolated, set_machine, set_no_cache
+from cwms_tools.core import deadline
 
 
 def _version_callback(value: bool) -> None:
@@ -42,6 +43,7 @@ app = typer.Typer(
 
 @app.callback(invoke_without_command=True)
 def _root(
+    ctx: typer.Context,
     _version: Annotated[
         bool,
         typer.Option(
@@ -101,6 +103,11 @@ def _root(
         set_no_cache(True)
     if isolated:
         set_isolated(True)
+    # Bound every CLI command by the per-call deadline (#220); `mcp serve` is a
+    # long-lived server whose tool calls each get their own budget.
+    if ctx.invoked_subcommand not in (None, "mcp"):
+        deadline.start()
+        ctx.call_on_close(deadline.clear)
 
 
 # Inspection affordances required by agent-friendly-cli when ambient state is read.

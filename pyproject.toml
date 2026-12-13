@@ -1,6 +1,6 @@
 [project]
 name = "cwms-tools"
-version = "0.10.0"
+version = "0.11.0"
 description = "Agent-friendly tools (MCP server and CLI) for the USACE Corps Water Management System (CWMS) Data API."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,7 +25,7 @@ classifiers = [
 ]
 dependencies = [
     "cwms-python>=1.1.2",
-    "fastmcp>=4.0.11,<4.1",
+    "fastmcp>=4.2.9,<4.3",
     "typer>=0.15",
     "pydantic>=2",
     "platformdirs>=4",
@@ -59,9 +59,10 @@ dev = [
     "responses>=0.25",
     "vcrpy>=6",
     "ruff>=0.15",
-    "ty>=0.0.1a1",
+    "ty>=1.4",
     "prek>=0.2",
     "jsonschema>=4.26.0",
+    "pytest-xdist>=3.9.0",
 ]
 
 [build-system]
@@ -122,7 +123,7 @@ include = ["src", "tests"]
 
 [tool.ty.rules]
 # Strict on our own code; permissive on third-party shapes
-unresolved-import = "warn"
+import-not-found = "warn"
 
 # --------------------------------------------------------------------------
 # pytest

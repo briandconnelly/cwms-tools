@@ -254,13 +254,14 @@ class PlaceSummary(CompactDumpMixin, BaseModel):
 class SearchRepairHint(RepairHint):
     """A retryable next call to recover from a dead-end search (e.g. no office in scope)."""
 
-    next_step: Literal[
+    # Deliberate Pydantic field narrowing; ty 1.x flags it as a mutable override.
+    next_step: Literal[  # ty: ignore[incompatible-mutable-override]
         "no_offices_in_scope",
         "offices_skipped_for_budget",
         "cached_scope_incomplete",
         "match_found_offices_skipped",
     ]
-    message: str
+    message: str  # ty: ignore[incompatible-mutable-override]
 
 
 # What a finished search did not cover; informational, never auto-followed
@@ -548,7 +549,9 @@ class LevelLookupStatus(StrEnum):
     SKIPPED = "skipped"
     COMPUTED = "computed"
     TIMED_OUT = "timed_out"
-    UNAVAILABLE = "unavailable"
+    PARTIAL = "partial"
+    NO_LEVELS = "no_levels"
+    LOOKUP_FAILED = "lookup_failed"
 
 
 class ActiveThreshold(CompactDumpMixin, BaseModel):
@@ -569,6 +572,26 @@ class ActiveThreshold(CompactDumpMixin, BaseModel):
     source_workaround: str | None = None
 
 
+class UnresolvedThreshold(CompactDumpMixin, BaseModel):
+    """An applicable level whose value could not be resolved (#221)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_id: str
+    temporary: bool | None = Field(
+        default=None,
+        description="fetch_failed only: the upstream error's flag; true means a retry may help.",
+    )
+    reason: Literal["fetch_failed", "malformed_row", "no_numeric_value"] = Field(
+        description=(
+            "fetch_failed: the value read failed upstream (see `temporary`). "
+            "malformed_row: the listing row lacked its ids. "
+            "no_numeric_value: the level has no numeric value here (e.g. a "
+            "timeseries or virtual level)."
+        ),
+    )
+
+
 class ValueWithContextResponse(CompactDumpMixin, BaseModel):
     """Response shape for `cwms_get_value`."""
 
@@ -587,6 +610,21 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
     status_class: StatusClass
     thresholds_active: list[ActiveThreshold]
     level_lookup_status: LevelLookupStatus
+    thresholds_unresolved: list[UnresolvedThreshold] = Field(
+        default_factory=list,
+        description=(
+            "Applicable levels that did not resolve, with a reason each. Always "
+            "non-empty when level_lookup_status is 'partial' (status_class is then "
+            "'unknown'); may be empty for 'no_levels' or 'lookup_failed'."
+        ),
+    )
+    level_lookup_temporary: bool | None = Field(
+        default=None,
+        description=(
+            "Only with level_lookup_status 'lookup_failed': true when a retry may help "
+            "(the upstream error was temporary), false for a permanent failure such as a 404."
+        ),
+    )
     truncated: bool = False
     truncation_hint: str | None = None
     source: SourceMeta
@@ -897,5 +935,6 @@ __all__ = [
     "SourceMeta",
     "StatusClass",
     "TsIdParts",
+    "UnresolvedThreshold",
     "ValueWithContextResponse",
 ]
