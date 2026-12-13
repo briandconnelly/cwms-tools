@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Make the two-tier cache safe under concurrent use (#225). The in-process L1 is now
+  locked (no `KeyError` when a key is evicted between lookup and recency bump, and an
+  expiry can no longer discard a concurrent replacement); writes commit L2 then L1 under
+  a per-key stripe lock so tiers never disagree about which write won; an L2 read can no
+  longer refill L1 over a newer `set`, `delete` or `clear` (cold reads now take the key's
+  stripe lock, so they cannot see a torn file-backed replacement); a non-positive TTL is
+  never published to L1; the clock never runs under a lock; and `get_cache`/`set_cache`
+  are synchronized so concurrent first callers share one instance.
+
 - Office-code validation now fetches the `/offices` directory single-flight per API root
   (#227): concurrent cold callers share one leader's fetch instead of each starting their
   own, and during an outage only the leader records the 60 s cooldown, timed from the
