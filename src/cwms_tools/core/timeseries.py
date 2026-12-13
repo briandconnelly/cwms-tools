@@ -12,7 +12,7 @@ from typing import Any
 
 import cwms.timeseries.timeseries as ts_api
 
-from cwms_tools.core import catalog, depth, publishers
+from cwms_tools.core import catalog, depth, publishers, timeutil
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, RepairIntent
 from cwms_tools.core.upstream import require_collection, upstream_call
 
@@ -313,10 +313,13 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
-    valid = [v for v in values if v.get("value") is not None and v.get("timestamp")]
-    if not valid:
-        return None
-    return max(valid, key=lambda v: v["timestamp"])
+    """Chronologically latest point with a value and a parseable timestamp.
+
+    Unparseable timestamps are never selected; of points at the identical
+    instant the last-listed wins.
+    """
+    ordered = timeutil.sort_chronologically([v for v in values if v.get("value") is not None])
+    return ordered[-1] if ordered else None
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:

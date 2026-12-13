@@ -13,7 +13,16 @@ import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from cwms_tools.core import catalog, deadline, depth, levels, offices, publishers, timeseries
+from cwms_tools.core import (
+    catalog,
+    deadline,
+    depth,
+    levels,
+    offices,
+    publishers,
+    timeseries,
+    timeutil,
+)
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.models import Rollup
 
@@ -441,29 +450,8 @@ def _cap_raw_points(
     return capped, True, _next_begin_from_points(capped)
 
 
-def _parse_point_timestamp(point: dict[str, Any]) -> datetime | None:
-    """Parse a raw point's ISO `timestamp` to an aware datetime, or `None`.
-
-    Naive timestamps are assumed UTC so aware and naive points stay mutually
-    comparable (CWMS emits `...Z`, but a mixed feed must not raise or misorder).
-    """
-    timestamp = point.get("timestamp")
-    if not isinstance(timestamp, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-def _timestamp_sort_key(point: dict[str, Any]) -> tuple[int, float]:
-    """Sort key for `_cap_raw_points`: parseable timestamps sort first, in true
-    chronological order (by parsed epoch — a lexicographic string compare would
-    misorder mixed fractional-second precision like `…:00Z` vs `…:00.5Z`, or
-    mixed zone offsets); missing or unparseable timestamps sort last."""
-    parsed = _parse_point_timestamp(point)
-    return (1, 0.0) if parsed is None else (0, parsed.timestamp())
+_parse_point_timestamp = timeutil.parse_point_timestamp
+_timestamp_sort_key = timeutil.timestamp_sort_key
 
 
 def _next_begin_from_points(points: list[dict[str, Any]]) -> str | None:
@@ -520,22 +508,17 @@ def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     """First/last/min/max/mean/delta/count over the non-null observations.
 
     `first`/`last` are by timestamp (earliest/latest), derived independently of
-    the input ordering — RFC3339 UTC timestamps sort lexicographically, so an
-    out-of-order or unsorted window still yields correct first/last/delta. Only
-    observations that have both a numeric value AND a string timestamp are
-    considered (consistent with `timeseries._latest_point`), so a value with no
-    timestamp can't skew first/last. Timestamps are not re-parsed here — the
-    upstream emits RFC3339 UTC strings that sort correctly as-is. Returns None
+    the input ordering, by parsed instant (not string comparison, which
+    misorders mixed-precision `...:00Z` vs `...:00.5Z`). Only observations with
+    a numeric value AND a parseable timestamp are considered (consistent with
+    `timeseries._latest_point`), so a malformed timestamp can't skew
+    first/last. Points at an identical instant keep input order. Returns None
     when the window holds no such observations.
     """
-    numeric = [
-        v
-        for v in values
-        if isinstance(v.get("value"), (int, float)) and isinstance(v.get("timestamp"), str)
-    ]
-    if not numeric:
+    numeric = [v for v in values if isinstance(v.get("value"), (int, float))]
+    ordered = timeutil.sort_chronologically(numeric)
+    if not ordered:
         return None
-    ordered = sorted(numeric, key=lambda v: v["timestamp"])
     nums = [float(v["value"]) for v in ordered]
     return {
         "count": len(nums),
