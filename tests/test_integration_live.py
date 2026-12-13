@@ -191,14 +191,22 @@ def test_ts_catalog_like_limit_boundary_live() -> None:
     (limit fell), so this probes both sides of the boundary.
     """
     assert catalog.MAX_TS_LIKE_BYTES == 512
-    rows = catalog.get_timeseries_catalog(
-        OFFICE, like=_like_of_exact_bytes(catalog.MAX_TS_LIKE_BYTES), use_cache=False
-    )
-    assert isinstance(rows, dict)
-
-    with pytest.raises(CwmsToolsError) as exc_info:
-        catalog.get_timeseries_catalog(
-            OFFICE, like=_like_of_exact_bytes(catalog.MAX_TS_LIKE_BYTES + 1), use_cache=False
+    limit = catalog.MAX_TS_LIKE_BYTES
+    # Alternate the probes twice: a rejection that repeats while the 512-byte
+    # request keeps passing is the limit; a one-off 500 would not repeat in
+    # step. If the limit rose, the 513 probe passes and `pytest.raises` fails.
+    for _ in range(2):
+        rows = catalog.get_timeseries_catalog(
+            OFFICE, like=_like_of_exact_bytes(limit), use_cache=False
         )
-    assert exc_info.value.envelope.code == ErrorCode.UPSTREAM_ERROR
-    assert "500" in str(exc_info.value)
+        assert isinstance(rows, dict)
+
+        with pytest.raises(CwmsToolsError) as exc_info:
+            catalog.get_timeseries_catalog(
+                OFFICE, like=_like_of_exact_bytes(limit + 1), use_cache=False
+            )
+        assert exc_info.value.envelope.code == ErrorCode.UPSTREAM_ERROR
+        # "returned 500": the envelope message carries the status only, never
+        # the upstream body. 502/503/504 are retried by cwms-python and would
+        # read differently.
+        assert "returned 500" in str(exc_info.value)

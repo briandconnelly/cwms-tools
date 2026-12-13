@@ -6,11 +6,12 @@ name: Live CDA canary
 # PR and never feeds the `CI success` aggregate, because a flaky upstream must
 # not block merges.
 #
-# Failure handling: a failed run opens ONE tracking issue (or comments on the
-# existing open one), so a long outage does not spam. Recovery: the first green
-# run after a failure comments on the open issue; closing it is left to the
-# maintainer. The issue only links the run; upstream response bodies stay in
-# the run log.
+# Failure handling (scripts/canary_report.sh): a failed run opens ONE tracking
+# issue, identified by exact title + GitHub Actions bot author + hidden marker
+# (a contributor cannot spoof it). Comments are posted only on transitions:
+# failing -> recovered (once) and recovered -> failing again. Closing the issue
+# is left to the maintainer. The issue only links the run; upstream response
+# bodies stay in the run log.
 
 on:
   schedule:
@@ -64,24 +65,10 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       ISSUE_TITLE: Live CDA canary failing
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/canary_report.sh
+          persist-credentials: false
+
       - name: Open or update the tracking issue
-        run: |
-          set -euo pipefail
-          existing=$(gh issue list --state open --limit 100 --json number,title \
-            --jq "map(select(.title == env.ISSUE_TITLE)) | first | .number // empty")
-
-          if [ "$CANARY_RESULT" = "success" ]; then
-            if [ -n "$existing" ]; then
-              gh issue comment "$existing" --body "Recovered: the live canary passed. Run: $RUN_URL. Close this issue if the failure is resolved."
-            fi
-            exit 0
-          fi
-
-          body=$(printf '%s\n\n%s' \
-            "The scheduled live-CDA canary did not pass (job result: \`$CANARY_RESULT\`). Run: $RUN_URL" \
-            "The run log has the failing test output; upstream response bodies are intentionally not copied here. A later green run comments on this issue; closing it is left to the maintainer.")
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "Still failing (job result: \`$CANARY_RESULT\`). Run: $RUN_URL"
-          else
-            gh issue create --title "$ISSUE_TITLE" --body "$body"
-          fi
+        run: bash scripts/canary_report.sh
