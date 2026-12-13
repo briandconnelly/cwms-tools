@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Tests that both MCP protocol eras (`2026-07-28` and `2025-11-25`) serve the same
   tools, resources, instructions, results and error shapes, in memory and through
-  `cwms-tools mcp serve` over stdio and streamable HTTP.
+  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out holds
+  when servers are built concurrently.
 
 ## [0.11.0] - 2026-12-13
 

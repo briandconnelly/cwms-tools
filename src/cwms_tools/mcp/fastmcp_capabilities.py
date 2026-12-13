@@ -69,8 +69,9 @@ def fastmcp_drift() -> bool:
     """Return True if the installed FastMCP differs from the spike's baseline.
 
     Surfaced as a runtime diagnostic in the `cwms://capabilities` payload so
-    consumers can re-run the spike after upgrades. Not hashed into the
-    fingerprint, which folds in only `VERIFIED_AGAINST`.
+    consumers can re-run the spike after upgrades. Neither the installed version
+    nor this flag is hashed; the fingerprint folds in `VERIFIED_AGAINST` and the
+    sorted `VERIFIED` and `FALLBACKS` keys.
     """
     return installed_fastmcp_version() != VERIFIED_AGAINST
 

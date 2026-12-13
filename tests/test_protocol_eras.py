@@ -3,12 +3,13 @@
 FastMCP 4 negotiates the era per connection: `Client(mode="auto")` adopts the
 sessionless 2026-07-28 revision via `server/discover`, `mode="legacy"` the
 2025-11-25 initialize handshake. Each era must expose the same tools,
-resources, instructions and error shapes, and neither may advertise change
-notifications for this static catalog (FastMCP >= 4.2.5 serves
-`subscriptions/listen` by default; `build_server` turns it off).
+resources, instructions and error shapes. The modern era must advertise no
+change notifications for this static catalog (FastMCP >= 4.2.5 serves
+`subscriptions/listen` by default; `build_server` turns it off); the legacy
+era keeps FastMCP's handshake defaults, unchanged since 4.0.11.
 
-The in-memory matrix is exhaustive; the stdio and streamable-HTTP cases are
-smoke tests of the real `cwms-tools mcp serve` launch path in each era.
+The same snapshot runs in memory and through the real `cwms-tools mcp serve`
+launch path over stdio and streamable HTTP, in each era.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import anyio
@@ -57,7 +59,10 @@ async def _snapshot(client: Client, expected_version: str) -> dict[str, Any]:
         assert not caps.resources.subscribe
         assert not caps.resources.list_changed
     else:
-        assert caps.resources is not None and not caps.resources.subscribe
+        assert caps.tools is not None and caps.tools.list_changed
+        assert caps.resources is not None
+        assert not caps.resources.subscribe
+        assert caps.resources.list_changed
 
     tools = {
         t.name: t.model_dump(mode="json", exclude_none=True, by_alias=True)
@@ -100,13 +105,24 @@ async def _snapshot(client: Client, expected_version: str) -> dict[str, Any]:
     }
 
 
-async def test_eras_serve_identical_contract_in_memory() -> None:
+async def _in_memory_snapshots() -> dict[str, dict[str, Any]]:
     server = build_server()
     snaps = {}
     for mode, version in ERAS:
         async with Client(server, mode=mode) as client:
             snaps[version] = await _snapshot(client, version)
+    return snaps
+
+
+@pytest.fixture(scope="module")
+def in_memory() -> dict[str, Any]:
+    snaps = anyio.run(_in_memory_snapshots)
     assert snaps[MODERN] == snaps[LEGACY]
+    return snaps[MODERN]
+
+
+def test_eras_serve_identical_contract_in_memory(in_memory: dict) -> None:
+    assert in_memory["tools"]
 
 
 async def test_modern_era_refuses_subscriptions_listen() -> None:
@@ -121,6 +137,14 @@ async def test_modern_era_refuses_subscriptions_listen() -> None:
                 mcp_types.SubscriptionsListenResult,
             )
     assert exc.value.error.code == -32601
+
+
+def test_concurrent_builds_all_opt_out_and_restore() -> None:
+    before = fastmcp.settings.enable_subscriptions_listen
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        servers = list(pool.map(lambda _: build_server(), range(32)))
+    assert all(s._mcp_server.subscriptions is None for s in servers)
+    assert fastmcp.settings.enable_subscriptions_listen is before
 
 
 def test_build_server_restores_listen_setting() -> None:
@@ -138,23 +162,12 @@ def _serve_argv(*extra: str) -> list[str]:
     return [sys.executable, "-m", "cwms_tools.cli.app", "mcp", "serve", *extra]
 
 
-async def _smoke(client: Client, version: str) -> None:
-    async with client:
-        assert client.protocol_version == version
-        assert "cwms_get_value" in {t.name for t in await client.list_tools()}
-        ok = await client.call_tool(
-            "cwms_get_overview_section", {"section_id": "orientation"}, raise_on_error=False
-        )
-        assert not ok.is_error
-        contents = await client.read_resource("cwms://capabilities")
-        assert contents
-
-
 @pytest.mark.parametrize(("mode", "version"), ERAS)
-async def test_stdio_serves_both_eras(mode: str, version: str) -> None:
+async def test_stdio_serves_same_contract(mode: str, version: str, in_memory: dict) -> None:
     argv = _serve_argv("--transport", "stdio")
     transport = StdioTransport(argv[0], argv[1:], env=dict(os.environ))
-    await _smoke(Client(transport, mode=mode), version)
+    async with Client(transport, mode=mode) as client:
+        assert await _snapshot(client, version) == in_memory
 
 
 def _free_port() -> int:
@@ -186,5 +199,8 @@ def http_server():
 
 
 @pytest.mark.parametrize(("mode", "version"), ERAS)
-async def test_streamable_http_serves_both_eras(http_server: str, mode: str, version: str) -> None:
-    await _smoke(Client(StreamableHttpTransport(http_server), mode=mode), version)
+async def test_streamable_http_serves_same_contract(
+    http_server: str, mode: str, version: str, in_memory: dict
+) -> None:
+    async with Client(StreamableHttpTransport(http_server), mode=mode) as client:
+        assert await _snapshot(client, version) == in_memory

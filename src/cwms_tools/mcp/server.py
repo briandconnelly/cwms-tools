@@ -11,6 +11,7 @@ in `cwms_tools.mcp.tools`; the discovery resources and the
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import fastmcp
@@ -137,6 +138,10 @@ def _overview_source() -> SourceMeta:
 # JSON-RPC error code for "resource not found": INVALID_PARAMS per SEP-2164,
 # matching FastMCP 4's own `resources/read` miss (was -32002 before MCP SDK v2).
 _RESOURCE_NOT_FOUND = -32602
+
+# Serializes build_server's save/override/restore of the process-global
+# `enable_subscriptions_listen` setting so concurrent builds cannot interleave.
+_LISTEN_SETTING_LOCK = threading.Lock()
 _RESOURCE_INTERNAL_ERROR = -32603
 
 
@@ -212,18 +217,20 @@ def build_server() -> FastMCP:
     # enables both by default). FastMCP reads the process-global setting once,
     # while constructing the low-level server, so it is flipped only for this
     # construction and restored afterwards, leaving other servers in the
-    # process untouched. Not safe against a concurrent build in another thread.
-    previous_listen = fastmcp.settings.enable_subscriptions_listen
-    fastmcp.settings.enable_subscriptions_listen = False
-    try:
-        mcp = FastMCP(
-            name=SERVER_NAME,
-            instructions=INSTRUCTIONS,
-            version=PKG_VERSION,
-            middleware=[_ResourceMissUri()],
-        )
-    finally:
-        fastmcp.settings.enable_subscriptions_listen = previous_listen
+    # process untouched. A lock serializes concurrent build_server() calls; it
+    # cannot protect an unrelated FastMCP() built in another thread meanwhile.
+    with _LISTEN_SETTING_LOCK:
+        previous_listen = fastmcp.settings.enable_subscriptions_listen
+        fastmcp.settings.enable_subscriptions_listen = False
+        try:
+            mcp = FastMCP(
+                name=SERVER_NAME,
+                instructions=INSTRUCTIONS,
+                version=PKG_VERSION,
+                middleware=[_ResourceMissUri()],
+            )
+        finally:
+            fastmcp.settings.enable_subscriptions_listen = previous_listen
 
     # ----------------------------------------------------------------------
     # Resources

@@ -160,8 +160,9 @@ uv run cwms-tools mcp serve --transport streamable-http --host 127.0.0.1 --port 
 
 The server speaks both MCP protocol eras over either transport, negotiated per
 connection: the sessionless `2026-07-28` revision and the `2025-11-25`
-initialize handshake. Its catalog is static, so it advertises no change
-notifications and does not serve `subscriptions/listen`.
+initialize handshake. Its catalog is static, so on `2026-07-28` connections it
+advertises no `listChanged` or `resources.subscribe` and does not serve
+`subscriptions/listen`. Handshake-era capabilities are FastMCP's defaults.
 
 Claude Code config example:
 
