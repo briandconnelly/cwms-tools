@@ -137,7 +137,7 @@ class _WatchedMixin:
         sock = getattr(self, "sock", None)
         if watchdog is not None and sock is not None:
             watchdog.register(sock)
-        return super().getresponse(*args, **kwargs)  # ty: ignore[unresolved-attribute]
+        return super().getresponse(*args, **kwargs)  # ty: ignore[missing-attribute]
 
 
 class _WatchedHTTPConnection(_WatchedMixin, HTTPConnection):
@@ -160,7 +160,7 @@ class _WatchedPoolMixin:
             watchdog.release()
             if watchdog.fired and conn is not None:
                 conn.close()
-        super()._put_conn(conn)  # ty: ignore[unresolved-attribute]
+        super()._put_conn(conn)  # ty: ignore[missing-attribute]
 
 
 class _WatchedHTTPPool(_WatchedPoolMixin, HTTPConnectionPool):

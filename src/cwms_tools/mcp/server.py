@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
+import fastmcp
 from fastmcp import FastMCP
 from fastmcp.exceptions import McpError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
@@ -136,6 +137,36 @@ def _overview_source() -> SourceMeta:
 # JSON-RPC error code for "resource not found": INVALID_PARAMS per SEP-2164,
 # matching FastMCP 4's own `resources/read` miss (was -32002 before MCP SDK v2).
 _RESOURCE_NOT_FOUND = -32602
+
+
+def _disable_subscriptions_listen(mcp: FastMCP) -> None:
+    """Stop this server, and only this one, from serving `subscriptions/listen`.
+
+    The catalog is static (tools and resources never change at runtime), so on
+    2026-07-28 connections the server advertises no `listChanged`/`subscribe`
+    and answers `subscriptions/listen` with -32601, as it did before FastMCP
+    4.2.5 began serving listen by default. FastMCP offers only a process-global
+    switch (`settings.enable_subscriptions_listen`), which would also change
+    unrelated servers in the process, so this undoes the per-instance wiring
+    instead: the SDK advertises listen exactly when its handler is registered,
+    and `FastMCP.notify_*` is a no-op without a subscription bus.
+
+    Relies on two private attributes; fails loudly at build time, and the
+    protocol-era tests fail, if a FastMCP upgrade moves them.
+    """
+    low = mcp._mcp_server
+    handlers = low._request_handlers
+    if "subscriptions/listen" not in handlers or not hasattr(low, "subscriptions"):
+        if fastmcp.settings.enable_subscriptions_listen:
+            msg = (
+                "FastMCP's subscriptions/listen wiring moved; update _disable_subscriptions_listen"
+            )
+            raise RuntimeError(msg)
+        return
+    del handlers["subscriptions/listen"]
+    low.subscriptions = None
+
+
 _RESOURCE_INTERNAL_ERROR = -32603
 
 
@@ -211,6 +242,7 @@ def build_server() -> FastMCP:
         version=PKG_VERSION,
         middleware=[_ResourceMissUri()],
     )
+    _disable_subscriptions_listen(mcp)
 
     # ----------------------------------------------------------------------
     # Resources

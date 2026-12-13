@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
+  on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
+- Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
+  schemas, results, and error envelopes are unchanged; the serialized `tools/list` is
+  byte-identical.
+- The capability `fingerprint` changes: it hashes the verified FastMCP baseline, now
+  4.2.9, and two newly recorded verified capabilities (`protocol_eras`,
+  `subscriptions_listen_disabled`). Re-pin any cached fingerprint.
+- On `2026-07-28` connections the server keeps advertising no `listChanged` or
+  `resources.subscribe` and answers `subscriptions/listen` with `-32601`, as it did on
+  4.0.11. FastMCP 4.2.5+ serves listen streams by default; this server's catalog is
+  static, so `build_server()` removes the listen handler from its own server; the
+  process-global FastMCP setting and other servers in the process are untouched.
+
+### Added
+
+- Tests that both MCP protocol eras (`2026-07-28` and `2025-11-25`) serve the same
+  tools, resources, instructions, results and error shapes, in memory and through
+  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out does
+  not reach other FastMCP servers in the process.
+
 ### Fixed
 
 - CLI data commands and MCP tools now report unexpected internal failures as
