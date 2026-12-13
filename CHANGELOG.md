@@ -17,8 +17,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shared preflight session's initialization and header refresh are now lock-protected.
   Single-caller behavior and response fields are unchanged.
 
+- The levels listing now follows CDA's `next-page` cursor (up to 10 pages, with
+  repeated-cursor detection and the per-call deadline checked between pages) instead
+  of reading only the first 100 rows (#226). A listing that cannot be completed (a
+  failed later page, a repeated cursor, an exhausted page budget, or fewer rows than
+  CDA's `total`) is never cached and is reported as `level_lookup_status:
+  lookup_failed`, never as a `computed` classification. A caller whose wait expires
+  before pagination finishes still gets `timed_out`; the lookup keeps running and
+  caches the listing only on complete success. Malformed or changing `total` and
+  malformed cursors are rejected; they are temporary, a page-budget exhaustion is not. The levels cache key is
+  revised, so first-page listings cached by earlier versions are not served as
+  complete.
+
+- `cwms_search_places` no longer hides a failed whole-office sibling lookup (#224). The
+  failure is reported once per office in `partial_reasons` as
+  `<office>: sibling_lookup_failed (<code>)` (unexpected errors as
+  `internal_error: <ExcType>`, never the message text) with `partial: true`, on both the
+  `parameter` path and the `data_at` discovery path. Barren rows whose lookup was unresolved are
+  no longer counted in `nearby_non_matching_count`. The `scope_note`, CLI/MCP parameter
+  help, and `nearby_non_matching_count` description now say this (the capability
+  fingerprint may change if it hashes tool descriptions).
+
+- `cwms_browse_region` / `region browse` now validate `state` before any upstream call:
+  an unknown code is `invalid_field` (as in search), and a lowercase code is normalized
+  once and used for the filter, the cursor request hash, and the `state` echo (#229).
+- Browse cursors now pin the ordered row identities (as search cursors do), so a
+  result that reorders at the same row count between pages is rejected with
+  `invalid_cursor` instead of silently skipping or repeating rows (#229).
+- **Behaviour change:** an empty or whitespace-only browse `state` now returns
+  `invalid_field`; it used to mean no filter. Omit `state` to disable filtering.
+
+- `cwms-tools value get` now checks the shape of every id before fetching any of them, so a
+  malformed id anywhere in the list exits 2 with the usage error and no upstream calls.
+  Previously the ids before it were fetched and their results discarded.
+
 ### Changed
 
+- **Behaviour change:** browse cursors minted before this release (no `order`) are now
+  rejected with `invalid_cursor`; restart the browse without `cursor`. Search cursors
+  are unaffected (no cursor-version bump).
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
   on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
 - Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
