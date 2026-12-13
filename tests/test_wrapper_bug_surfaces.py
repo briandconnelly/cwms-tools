@@ -9,6 +9,7 @@ from fastmcp import Client
 from typer.testing import CliRunner
 
 from cwms_tools.cli.app import app
+from cwms_tools.cli.commands import offices
 from cwms_tools.cli.exit_codes import WRAPPER_BUG
 from cwms_tools.core import values
 from cwms_tools.mcp.server import build_server
@@ -18,6 +19,17 @@ _PRIVATE_DETAIL = "synthetic producer detail"
 
 def _producer_crash(*_args, **_kwargs):
     raise RuntimeError(_PRIVATE_DETAIL)
+
+
+def test_offices_cli_producer_exception_is_a_command_error(monkeypatch) -> None:
+    monkeypatch.setattr(offices, "offices_payload", _producer_crash)
+    result = CliRunner().invoke(app, ["offices"])
+    assert result.exit_code == WRAPPER_BUG
+    assert result.stdout == ""
+    envelope = json.loads(result.stderr)
+    assert envelope["ok"] is False
+    assert envelope["error"]["code"] == "wrapper_bug"
+    assert _PRIVATE_DETAIL not in result.stderr
 
 
 def test_value_cli_producer_exception_is_an_item_error(monkeypatch) -> None:
