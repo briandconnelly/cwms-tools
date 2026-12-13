@@ -124,7 +124,9 @@ def get(
 
     With multiple ids the response is a batch envelope: per-item results
     land inline, `partial: true` is set when any item failed, and the
-    process exits non-zero on partial failure.
+    process exits non-zero on partial failure. Every id is syntax-checked
+    before any fetch: a malformed id aborts the whole command with exit 2, a
+    structured error on stderr and empty stdout, and no upstream calls.
 
     Example: `cwms-tools value get NWDP/UBLW_S1-D21,0ft/Temp-Water --unit SI`
     """
