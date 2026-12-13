@@ -15,7 +15,7 @@ import threading
 import time
 import zlib
 from collections import OrderedDict
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -123,13 +123,16 @@ class _LRU:
             return self._generation
 
     def get(self, key: str) -> Any | None:
+        # Read the clock before taking the (non-reentrant) lock so an injected
+        # clock can never deadlock or block other threads while the lock is held.
+        now = self._clock()
         with self._lock:
             entry = self._data.get(key)
             if entry is None:
                 return None
             value, expire_time = entry
             # Same boundary as diskcache: an entry is live only while expire_time > now.
-            if expire_time is not None and expire_time <= self._clock():
+            if expire_time is not None and expire_time <= now:
                 self._data.pop(key, None)
                 return None
             self._data.move_to_end(key)
@@ -188,6 +191,14 @@ class Cache:
       L2 read can never be written back over, or resurrected after, a newer
       write, delete or clear. The cost is a skipped refill (the next `get`
       refills), never a wrong value.
+    * If L2 raises mid-operation, L1 is invalidated for the affected key(s) (all
+      keys for `clear`, which may have removed only some L2 batches) before the
+      exception propagates, so L1 never serves a value L2 no longer holds. A failed
+      `set` leaves the key absent from L1 (L2 may still hold its previous value).
+    * The L1 generation is global, so an unrelated write can suppress a refill
+      (a missed refill, never a wrong value).
+    * The guarantee covers threads sharing one `Cache` instance, not separate
+      processes sharing a cache directory (L1 is per process).
     * A `get` concurrent with a write may return the old or new value (both are
       linearizable outcomes); it never returns a value that was superseded
       *before* the `get` began.
@@ -261,31 +272,39 @@ class Cache:
             return
         expire_time = None if ttl is None else self._clock() + ttl
         with self._stripe(key):
-            self._l2.set(key, value, expire=ttl)
+            try:
+                self._l2.set(key, value, expire=ttl)
+            except BaseException:
+                # L2 outcome unknown: drop any L1 copy rather than keep a stale one.
+                self._l1.delete(key)
+                raise
             self._l1.set(key, value, expire_time=expire_time)
 
     def delete(self, key: str) -> None:
         if self._bypassed():
             return
         with self._stripe(key):
-            if self._l2_store is not None or self._dir.exists():
-                with suppress(KeyError):
-                    self._l2.delete(key)
-            self._l1.delete(key)
+            try:
+                if self._l2_store is not None or self._dir.exists():
+                    with suppress(KeyError):
+                        self._l2.delete(key)
+            finally:
+                self._l1.delete(key)
 
     def clear(self) -> None:
         if self._bypassed():
             return
-        # Acquire every stripe in index order (deadlock-free) to quiesce writers.
-        for lock in self._stripes:
-            lock.acquire()
-        try:
-            if self._l2_store is not None or self._dir.exists():
-                self._l2.clear()
-            self._l1.clear()
-        finally:
-            for lock in reversed(self._stripes):
-                lock.release()
+        # Enter every stripe in index order (deadlock-free); ExitStack unwinds any
+        # partial acquisition if an exception interrupts it.
+        with ExitStack() as stack:
+            for lock in self._stripes:
+                stack.enter_context(lock)
+            try:
+                if self._l2_store is not None or self._dir.exists():
+                    self._l2.clear()
+            finally:
+                # diskcache clears in batches and may raise after removing some.
+                self._l1.clear()
 
     def close(self) -> None:
         with self._l2_lock:
