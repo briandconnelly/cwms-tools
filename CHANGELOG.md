@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Office-code validation now fetches the `/offices` directory single-flight per API root
+  (#227): concurrent cold callers share one leader's fetch instead of each starting their
+  own, and during an outage only the leader records the 60 s cooldown, timed from the
+  failed fetch. Followers wait at most the directory timeout (and no longer than their own
+  call deadline), then take the existing degraded path without touching the cooldown. The
+  shared preflight session's initialization and header refresh are now lock-protected.
+  Single-caller behavior and response fields are unchanged.
+
 - The levels listing now follows CDA's `next-page` cursor (up to 10 pages, with
   repeated-cursor detection and the per-call deadline checked between pages) instead
   of reading only the first 100 rows (#226). A listing that cannot be completed (a
