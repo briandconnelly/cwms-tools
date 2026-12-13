@@ -91,8 +91,8 @@ def get(
             "--with-status/--no-status",
             help=(
                 "Classify the observation against the applicable CWMS Location "
-                "Levels. OFF by default. The lookup is one /levels listing plus "
-                "one read per level (observed ~1.5 s on SWT/FOSS; large offices "
+                "Levels. OFF by default. The lookup is a paged /levels listing (every "
+                "page is read) plus one read per level (observed ~1.5 s on SWT/FOSS; large offices "
                 "often hit the 8 s budget): on timeout "
                 "the value is still returned with "
                 "`level_lookup_status: 'timed_out'` and no thresholds. When ON "
@@ -103,7 +103,10 @@ def get(
                 "resolved ones and `thresholds_unresolved` names the rest with a "
                 "reason. `no_levels`: nothing resolved and no upstream failure (a retry will not "
                 "change it); `lookup_failed`: the upstream lookup failed (a retry may "
-                "help when `level_lookup_temporary` is true)."
+                "help when `level_lookup_temporary` is true). An incomplete listing "
+                "(a failed later page, bad cursor or total) is `lookup_failed`, never "
+                "`computed`, and is not "
+                "the same as `partial` (individual levels unresolved)."
             ),
         ),
     ] = False,

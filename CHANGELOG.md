@@ -14,7 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of reading only the first 100 rows (#226). A listing that cannot be completed (a
   failed later page, a repeated cursor, an exhausted page budget, or fewer rows than
   CDA's `total`) is never cached and is reported as `level_lookup_status:
-  lookup_failed`, never as a `computed` classification. The levels cache key is
+  lookup_failed`, never as a `computed` classification. A caller whose wait expires
+  before pagination finishes still gets `timed_out`; the lookup keeps running and
+  caches the listing only on complete success. Malformed or changing `total` and
+  malformed cursors are rejected; they are temporary, a page-budget exhaustion is not. The levels cache key is
   revised, so first-page listings cached by earlier versions are not served as
   complete.
 

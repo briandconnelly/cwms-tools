@@ -26,11 +26,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
 import cwms
 import pytest
+import responses
 from typer.testing import CliRunner
 
 from cwms_tools.cli.app import app
@@ -753,3 +755,68 @@ def test_search_places_parameter_suggestions_parity_real_producer(
     assert cli_data == mcp_data
     assert cli_data.get("parameter_suggestions") == suggestions
     assert ("parameter_suggestions" in cli_data) is (suggestions is not None)
+
+
+def _arm_paged_failing_listing(mocked) -> None:
+    """A real producer's inputs: observation OK, `/levels` page 1 fine, page 2 a 500."""
+    ts_ms = 1_779_040_800_000
+    mocked.add(
+        responses.GET,
+        f"{API_ROOT}catalog/TIMESERIES",
+        json={"entries": [{"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev"}]},
+        status=200,
+    )
+    mocked.add(
+        responses.GET,
+        re.compile(rf"{re.escape(API_ROOT)}timeseries.*"),
+        json={
+            "name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev",
+            "units": "ft",
+            "value-columns": [{"name": "date-time"}, {"name": "value"}, {"name": "quality-code"}],
+            "values": [[ts_ms, 1648.21, 0]],
+        },
+        status=200,
+    )
+    row = {
+        "location-level-id": "FOSS.Elev.Inst.0.Top of Flood",
+        "specified-level-id": "Top of Flood",
+        "level-date": "2000-01-01T00:00:00Z",
+    }
+    mocked.add(
+        responses.GET,
+        f"{API_ROOT}levels",
+        json={"levels": [row], "next-page": "C2", "total": 2},
+        status=200,
+    )
+    mocked.add(responses.GET, f"{API_ROOT}levels", status=500)
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_value_incomplete_paged_listing_agrees_on_both_surfaces(detail: str, configured) -> None:
+    """#226: a failing page two yields `lookup_failed` on the real producer, on both surfaces."""
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_paged_failing_listing(mocked)
+        cli = _cli_data(
+            VALUE, ["value", "get", "SWT/FOSS/Elev", "--with-status", "--detail", detail]
+        )
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_paged_failing_listing(mocked)
+        mcp = _mcp_data(
+            "cwms_get_value",
+            {
+                "office": "SWT",
+                "name": "FOSS",
+                "parameter": "Elev",
+                "with_status": True,
+                "detail": detail,
+            },
+        )
+    for data in (cli, mcp):
+        assert data["value"] == 1648.21
+        assert data["level_lookup_status"] == "lookup_failed"
+        assert data["status_class"] == "unknown"
+        assert data["thresholds_active"] == []
+        assert data["level_lookup_temporary"] is True  # a failed page is an upstream anomaly
+        # The listing failed as a whole: no level was read, none is reported "unresolved".
+        assert data.get("thresholds_unresolved", []) == []
+    assert cli == mcp

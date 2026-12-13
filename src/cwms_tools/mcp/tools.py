@@ -480,7 +480,8 @@ def register_value_tools(mcp: FastMCP) -> None:
             "hit the 8 s cap: value kept, level_lookup_status 'timed_out'). "
             "level_lookup_status is skipped|computed|partial|timed_out|no_levels|"
             "lookup_failed; 'partial' = some levels unresolved (status_class "
-            "'unknown', see thresholds_unresolved).",
+            "'unknown', see thresholds_unresolved); 'lookup_failed' includes a levels "
+            "listing that could not be read completely (all pages).",
         ] = False,
         detail: Detail = Detail.SUMMARY,
     ) -> ValueWithContextResponse | ErrorRef:

@@ -310,7 +310,7 @@ CWMS represents levels in three layers:
 | Virtual (`VirtualLocationLevel`) | `constituents`, `constituentConnections` | Computed from multiple inputs |
 
 **Endpoints:**
-- `GET /levels` — search by `level-id-mask`, `office`, `unit`, `datum`, `begin`, `end`
+- `GET /levels` — search by `level-id-mask`, `office`, `unit`, `datum`, `begin`, `end`. Paged: 100 rows by default, with `total` and an opaque `next-page` cursor (passed back as `page`); follow every page before classifying against the result (see §8)
 - `GET /levels/{level_id}?office=...&effective-date=...&unit=...` — fetch one
 - `GET /levels/{level_id}/timeseries?office=...&interval=...&begin=...&end=...` — **converts any level variety into a uniform timeseries representation.** This is the keystone endpoint for value-with-context queries; it eliminates client-side branching on variety.
 - `GET /specified-levels?specified-level-mask=...&office=...` — list vocabulary
@@ -728,7 +728,9 @@ virtual levels don't need client-side branching:
 2. Fetch current value of relevant parameter (`Elev` or `Stor`) over
    a small window around now.
 3. List location levels matching `parameter=<P>` and effective at now
-   — filter by `level-id-mask=<location>.<P>.*`.
+   — filter by `level-id-mask=<location>.<P>.*`. Follow `next-page` until
+   it is absent and check the row count against `total`; classifying a
+   truncated listing can miss the crossed level.
 4. For each level, fetch its value at now via
    `/levels/{level_id}/timeseries?begin=now&end=now&interval=1Hour`
    (normalizes all four varieties into a single shape).
@@ -824,7 +826,8 @@ thresholds + classification." The `/levels/{id}/timeseries` endpoint
 already does the heavy lifting of normalizing level varieties; what's
 missing is a tool that:
 
-1. Lists location levels matching the parameter at the location
+1. Lists location levels matching the parameter at the location, following
+   every page (an incomplete listing must fail the lookup, not classify)
 2. Converts each to a timeseries over the request window
 3. Fetches the observation timeseries over the same window
 4. Returns a joined response with observation, threshold bands, and a

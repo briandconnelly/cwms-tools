@@ -388,7 +388,7 @@ def test_list_levels_page_budget_exhaustion_raises(
 def test_list_levels_total_mismatch_without_cursor_raises(configured) -> None:
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
         _paged(mocked, [{"levels": [_lvl(1)], "total": 5}])
-        with pytest.raises(CwmsToolsError, match="1 of 5"):
+        with pytest.raises(CwmsToolsError, match="received 1 levels but the upstream total is 5"):
             levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
 
 
@@ -440,3 +440,117 @@ def test_incomplete_listing_never_classifies_as_computed(configured) -> None:
         )
     assert raw.listing_failed is True
     assert raw.candidates == ()
+
+
+# --- #226 review: total / cursor validation and the temporary flag ----------
+
+_P1 = {"levels": [_lvl(1)], "next-page": "C2", "total": 3}
+
+
+@pytest.mark.parametrize(
+    ("page2", "temporary"),
+    [
+        ({"levels": [_lvl(2)], "total": 2}, True),  # changed total (lower)
+        ({"levels": [_lvl(2)], "total": 1}, True),
+        ({"levels": [_lvl(2)], "total": None}, True),  # null total
+        ({"levels": [_lvl(2)], "total": "3"}, True),  # malformed total
+        ({"levels": [_lvl(2)]}, True),  # total vanished
+        ({"levels": [_lvl(2)], "total": 3}, True),  # unchanged, but 2 rows != 3
+        ({"levels": [_lvl(2), _lvl(3), _lvl(4)], "total": 3}, True),  # more rows than total
+        ({"levels": [_lvl(2)], "total": 3, "next-page": 42}, True),  # malformed cursor
+        ({"levels": [_lvl(2)], "total": 3, "next-page": ""}, True),
+        ({"levels": [_lvl(2)], "total": 3, "next-page": ["C3"]}, True),
+    ],
+    ids=[
+        "total-lower",
+        "total-lowest",
+        "total-null",
+        "total-string",
+        "total-absent",
+        "short",
+        "excess",
+        "cursor-int",
+        "cursor-empty",
+        "cursor-list",
+    ],
+)
+def test_list_levels_rejects_inconsistent_pages_and_caches_nothing(
+    configured, page2: dict, temporary: bool
+) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [_P1, page2])
+        with pytest.raises(CwmsToolsError) as ex:
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+    assert ex.value.envelope.code is ErrorCode.UPSTREAM_ERROR
+    assert ex.value.envelope.temporary is temporary
+    assert get_cache_misses_for_listing() is True
+
+
+@pytest.mark.parametrize("bad", [None, "3", True, -1, 2.5])
+def test_list_levels_rejects_malformed_first_page_total(configured, bad) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "total": bad}])
+        with pytest.raises(CwmsToolsError, match="malformed"):
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+    assert get_cache_misses_for_listing() is True
+
+
+def test_list_levels_malformed_cursor_on_single_page_is_rejected(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "next-page": 42}])
+        with pytest.raises(CwmsToolsError, match="malformed"):
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+    assert get_cache_misses_for_listing() is True
+
+
+def test_list_levels_null_cursor_and_absent_total_is_complete(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "next-page": None}])
+        assert len(levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")) == 1
+
+
+def test_list_levels_exact_total_across_pages_is_cached(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(
+            mocked,
+            [_P1, {"levels": [_lvl(2), _lvl(3)], "total": 3}],
+        )
+        assert len(levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")) == 3
+    assert get_cache_misses_for_listing() is False
+
+
+def test_budget_exhaustion_is_not_temporary_but_repeated_cursor_is(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(levels, "MAX_LEVEL_PAGES", 1)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "next-page": "C2"}])
+        with pytest.raises(CwmsToolsError) as ex:
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+    assert ex.value.envelope.temporary is False
+    assert "narrow" not in ex.value.envelope.message.lower()
+
+
+@pytest.mark.parametrize(
+    ("pages", "temporary"),
+    [
+        ([{"levels": [_lvl(1)], "next-page": "C2", "total": 3}, 500], True),
+        ([{"levels": [_lvl(1)], "total": 3}], True),
+    ],
+)
+def test_incomplete_listing_reports_retry_flag_through_classification(
+    configured, pages, temporary: bool
+) -> None:
+    from cwms_tools.core import values
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, pages)
+        raw = values._resolve_raw(
+            office="SWT",
+            location="FOSS",
+            parameter="Elev",
+            unit="EN",
+            at=datetime(2026, 5, 17, tzinfo=UTC),
+        )
+    assert raw.listing_failed is True
+    assert raw.listing_temporary is temporary

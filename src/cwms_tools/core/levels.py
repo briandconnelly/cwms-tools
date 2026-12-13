@@ -91,29 +91,46 @@ def list_levels(
     return rows
 
 
-def _incomplete_listing_error(office: str, reason: str) -> CwmsToolsError:
+def _incomplete_listing_error(office: str, reason: str, *, temporary: bool) -> CwmsToolsError:
+    """An unusable `/levels` listing. `temporary` follows `empty_collection_error`: an
+    upstream anomaly may clear on retry; exhausting the page budget is deterministic."""
     return CwmsToolsError.of(
         ErrorCode.UPSTREAM_ERROR,
-        f"levels listing for {office} is incomplete: {reason}. Narrow the level mask and retry.",
+        f"levels listing for {office} is incomplete: {reason}.",
         field="office_id",
         value=office,
         endpoints_called=["/levels"],
-        temporary=False,
+        temporary=temporary,
     )
+
+
+def _page_total(meta: dict[str, Any], office: str) -> tuple[bool, int | None]:
+    """`(present, total)` for a page. An absent `total` key is allowed; a present but
+    non-integer (null, string, bool, negative) one is a malformed page."""
+    if "total" not in meta:
+        return False, None
+    t = meta["total"]
+    if not isinstance(t, int) or isinstance(t, bool) or t < 0:
+        raise _incomplete_listing_error(
+            office, f"the upstream page total is malformed ({t!r})", temporary=True
+        )
+    return True, t
 
 
 def _fetch_all_pages(office: str, level_id_mask: str | None) -> list[dict[str, Any]]:
     """Every row of the `/levels` listing, following CDA's `next-page` cursor (#226).
 
     Bounded by `MAX_LEVEL_PAGES`, repeated-cursor detection and the per-call deadline.
-    Raises (so nothing is cached and nothing classifies) when a page fails, the cursor
-    repeats, the budget runs out, or the rows gathered disagree with CDA's `total`.
+    Raises (so nothing is cached and nothing classifies) when a page fails, a cursor is
+    malformed or repeats, the budget runs out, `total` is malformed or changes between
+    pages, or the final row count differs from `total`. When the first page carries no
+    `total`, completeness cannot be checked beyond the cursor chain.
     """
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     cursor: str | None = None
-    total: Any = None
-    for _ in range(MAX_LEVEL_PAGES):
+    total: int | None = None
+    for page_no in range(MAX_LEVEL_PAGES):
         deadline.check()
         with upstream_call(
             "/levels", operation=f"levels listing for {office} mask={level_id_mask!r}"
@@ -131,20 +148,39 @@ def _fetch_all_pages(office: str, level_id_mask: str | None) -> list[dict[str, A
             )
         rows.extend(page_rows)
         meta = payload if isinstance(payload, dict) else {}
-        total = meta.get("total", total)
+        present, page_total = _page_total(meta, office)
+        if page_no == 0:
+            total = page_total
+        elif page_total != total:
+            raise _incomplete_listing_error(
+                office,
+                f"the upstream page total changed from {total} to "
+                f"{page_total if present else 'absent'} between pages",
+                temporary=True,
+            )
         nxt = meta.get("next-page")
-        if not (isinstance(nxt, str) and nxt):
-            if isinstance(total, int) and not isinstance(total, bool) and len(rows) < total:
+        if nxt is None:
+            if total is not None and len(rows) != total:
                 raise _incomplete_listing_error(
-                    office, f"received {len(rows)} of {total} levels with no further page"
+                    office,
+                    f"received {len(rows)} levels but the upstream total is {total}",
+                    temporary=True,
                 )
             return rows
+        if not isinstance(nxt, str) or not nxt:
+            raise _incomplete_listing_error(
+                office, f"the upstream next-page cursor is malformed ({nxt!r})", temporary=True
+            )
         if nxt in seen or nxt == cursor:
-            raise _incomplete_listing_error(office, "the upstream page cursor repeated")
+            raise _incomplete_listing_error(
+                office, "the upstream page cursor repeated", temporary=True
+            )
         seen.add(nxt)
         cursor = nxt
     raise _incomplete_listing_error(
-        office, f"more than {MAX_LEVEL_PAGES} pages ({len(rows)} levels so far)"
+        office,
+        f"more than {MAX_LEVEL_PAGES} pages ({len(rows)} levels so far)",
+        temporary=False,
     )
 
 
