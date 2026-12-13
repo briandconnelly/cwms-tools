@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Browse cursors now pin the ordered row identities (as search cursors do), so a
   result that reorders at the same row count between pages is rejected with
   `invalid_cursor` instead of silently skipping or repeating rows (#229).
+- **Behaviour change:** an empty or whitespace-only browse `state` now returns
+  `invalid_field`; it used to mean no filter. Omit `state` to disable filtering.
 
 ### Changed
 

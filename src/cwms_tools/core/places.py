@@ -1299,7 +1299,8 @@ def _browse_request_hash(
     """Cursor fingerprint for a browse request.
 
     `kind` joins the hash only when set, so the no-kind hash input is
-    byte-identical to the pre-#133 form and existing cursors still validate.
+    byte-identical to the pre-#133 form. (That does not keep old cursors
+    usable: browse cursors also need a matching `order`, #229.)
     """
     parts: dict[str, Any] = {"office": office, "bbox": _bbox_to_dict(bbox), "state": state}
     if kind is not None:
