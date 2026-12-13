@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The levels listing now follows CDA's `next-page` cursor (up to 10 pages, with
+  repeated-cursor detection and the per-call deadline checked between pages) instead
+  of reading only the first 100 rows (#226). A listing that cannot be completed (a
+  failed later page, a repeated cursor, an exhausted page budget, or fewer rows than
+  CDA's `total`) is never cached and is reported as `level_lookup_status:
+  lookup_failed`, never as a `computed` classification. The levels cache key is
+  revised, so first-page listings cached by earlier versions are not served as
+  complete.
+
 ### Changed
 
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51

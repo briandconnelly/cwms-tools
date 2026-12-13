@@ -292,3 +292,151 @@ def test_applicable_revisions_equal_dates_keep_listing_order() -> None:
     a = _row("L", "2000-01-01T00:00:00Z", specified="first")
     b = _row("L", "2000-01-01T00:00:00Z", specified="second")
     assert levels.applicable_revisions([a, b], at=AT)[0]["specified-level-id"] == "first"
+
+
+# --- #226: pagination -------------------------------------------------------
+
+
+def _lvl(n: int) -> dict:
+    return {
+        "location-level-id": f"FOSS.Elev.Inst.0.L{n}",
+        "specified-level-id": f"L{n}",
+        "level-date": "2026-01-01T00:00:00Z",
+    }
+
+
+def _paged(mocked, pages: list) -> None:
+    """Serve `pages` in order on successive GETs; an int is an HTTP error status."""
+    for page in pages:
+        if isinstance(page, int):
+            mocked.add(responses.GET, f"{API_ROOT}levels", status=page)
+        else:
+            mocked.add(responses.GET, f"{API_ROOT}levels", json=page, status=200)
+
+
+def test_list_levels_follows_next_page_and_returns_both_pages(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as mocked:
+        _paged(
+            mocked,
+            [
+                {"levels": [_lvl(1), _lvl(2)], "next-page": "C2", "total": 3},
+                {"levels": [_lvl(3)], "total": 3},
+            ],
+        )
+        rows = levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+        assert [r["specified-level-id"] for r in rows] == ["L1", "L2", "L3"]
+        assert "page=C2" in str(mocked.calls[1].request.url)
+        assert "page=" not in str(mocked.calls[0].request.url)
+
+
+def test_list_levels_page_two_failure_raises_and_is_not_cached(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "next-page": "C2"}, 500])
+        with pytest.raises(CwmsToolsError) as ex:
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+    assert ex.value.envelope.code is ErrorCode.UPSTREAM_ERROR
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "total": 1}])
+        assert len(levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")) == 1
+        assert len(mocked.calls) == 1  # nothing was cached by the failed attempt
+
+
+def test_list_levels_repeated_cursor_raises_and_is_not_cached(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(
+            mocked,
+            [
+                {"levels": [_lvl(1)], "next-page": "C2"},
+                {"levels": [_lvl(2)], "next-page": "C2"},
+            ],
+        )
+        with pytest.raises(CwmsToolsError, match="incomplete"):
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+        assert len(mocked.calls) == 2
+    assert get_cache_misses_for_listing() is True
+
+
+def get_cache_misses_for_listing() -> bool:
+    from cwms_tools.core.cache import build_cache_key, get_cache
+    from cwms_tools.core.session import current_config
+
+    key = build_cache_key(
+        "levels",
+        "SWT",
+        "FOSS.Elev.*",
+        levels._LISTING_KEY_REVISION,
+        api_root=current_config().api_root,
+    )
+    return get_cache().get(key) is None
+
+
+def test_list_levels_page_budget_exhaustion_raises(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(levels, "MAX_LEVEL_PAGES", 2)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(
+            mocked,
+            [{"levels": [_lvl(n)], "next-page": f"C{n}"} for n in range(1, 6)],
+        )
+        with pytest.raises(CwmsToolsError, match="more than 2 pages"):
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+        assert len(mocked.calls) == 2
+    assert get_cache_misses_for_listing() is True
+
+
+def test_list_levels_total_mismatch_without_cursor_raises(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "total": 5}])
+        with pytest.raises(CwmsToolsError, match="1 of 5"):
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+
+
+def test_list_levels_stops_between_pages_when_deadline_spent(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cwms_tools.core import deadline
+
+    calls = {"n": 0}
+
+    def fake_check() -> None:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise deadline.exceeded_error()
+
+    monkeypatch.setattr(levels.deadline, "check", fake_check)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "next-page": "C2"}, {"levels": [_lvl(2)]}])
+        with pytest.raises(CwmsToolsError):
+            levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")
+        assert len(mocked.calls) == 1
+    assert get_cache_misses_for_listing() is True
+
+
+def test_list_levels_ignores_legacy_first_page_cache_entry(configured) -> None:
+    """A pre-#226 entry (old key shape, first page only) is never served as complete."""
+    from cwms_tools.core.cache import build_cache_key, get_cache
+    from cwms_tools.core.session import current_config
+
+    cache = get_cache()
+    old_key = build_cache_key("levels", "SWT", "FOSS.Elev.*", api_root=current_config().api_root)
+    cache.set(old_key, [_lvl(1)], ttl=3600)
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1), _lvl(2)], "total": 2}])
+        assert len(levels.list_levels("SWT", level_id_mask="FOSS.Elev.*")) == 2
+
+
+def test_incomplete_listing_never_classifies_as_computed(configured) -> None:
+    from cwms_tools.core import values
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _paged(mocked, [{"levels": [_lvl(1)], "next-page": "C2"}, 500])
+        raw = values._resolve_raw(
+            office="SWT",
+            location="FOSS",
+            parameter="Elev",
+            unit="EN",
+            at=datetime(2026, 5, 17, tzinfo=UTC),
+        )
+    assert raw.listing_failed is True
+    assert raw.candidates == ()
