@@ -548,7 +548,9 @@ class LevelLookupStatus(StrEnum):
     SKIPPED = "skipped"
     COMPUTED = "computed"
     TIMED_OUT = "timed_out"
-    UNAVAILABLE = "unavailable"
+    PARTIAL = "partial"
+    NO_LEVELS = "no_levels"
+    LOOKUP_FAILED = "lookup_failed"
 
 
 class ActiveThreshold(CompactDumpMixin, BaseModel):
@@ -569,6 +571,22 @@ class ActiveThreshold(CompactDumpMixin, BaseModel):
     source_workaround: str | None = None
 
 
+class UnresolvedThreshold(CompactDumpMixin, BaseModel):
+    """An applicable level whose value could not be resolved (#221)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_id: str
+    reason: Literal["fetch_failed", "malformed_row", "no_numeric_value"] = Field(
+        description=(
+            "fetch_failed: the value read failed upstream (a retry may help). "
+            "malformed_row: the listing row lacked its ids. "
+            "no_numeric_value: the level has no numeric value here (e.g. a "
+            "timeseries or virtual level)."
+        ),
+    )
+
+
 class ValueWithContextResponse(CompactDumpMixin, BaseModel):
     """Response shape for `cwms_get_value`."""
 
@@ -587,6 +605,14 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
     status_class: StatusClass
     thresholds_active: list[ActiveThreshold]
     level_lookup_status: LevelLookupStatus
+    thresholds_unresolved: list[UnresolvedThreshold] = Field(
+        default_factory=list,
+        description=(
+            "Applicable levels that did not resolve, with a reason each. "
+            "Non-empty with level_lookup_status 'partial' (status_class is then "
+            "'unknown') or 'no_levels'/'lookup_failed'."
+        ),
+    )
     truncated: bool = False
     truncation_hint: str | None = None
     source: SourceMeta
@@ -897,5 +923,6 @@ __all__ = [
     "SourceMeta",
     "StatusClass",
     "TsIdParts",
+    "UnresolvedThreshold",
     "ValueWithContextResponse",
 ]

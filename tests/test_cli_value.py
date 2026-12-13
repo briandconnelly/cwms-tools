@@ -107,7 +107,7 @@ def test_value_get_with_status_runs_classification(configured) -> None:
     assert result.exit_code == 0, result.stdout
     payload = json.loads(result.stdout)
     item = payload["results"][0]
-    assert item["data"]["level_lookup_status"] == "unavailable"
+    assert item["data"]["level_lookup_status"] == "no_levels"
     assert item["data"]["status_class"] == "unknown"
 
 

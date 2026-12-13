@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (response contract):** `level_lookup_status` no longer has `unavailable`; it
+  was three outcomes in one (#221). Migrate `unavailable` to `no_levels` (the listing
+  succeeded but nothing usable exists; retrying will not help) or `lookup_failed`
+  (the listing, or every level read, failed upstream; retrying may help). New value
+  `partial`: some applicable levels did not resolve. New field `thresholds_unresolved`
+  (`[{level_id, reason}]`, reason `fetch_failed`, `malformed_row` or `no_numeric_value`)
+  on `cwms_get_value` / `value get`, in both detail modes. Existing values
+  (`skipped`, `computed`, `timed_out`) are unchanged.
+
 ### Fixed
+
+- `with_status` no longer reports a reassuring class when a threshold failed to resolve
+  (#221). If a level read fails (or a level has no numeric value) while others
+  resolve, the result is `status_class: unknown` with `level_lookup_status: partial`,
+  the resolved thresholds still carry their relations and deltas, and
+  `thresholds_unresolved` names the rest. Previously a failed flood-pool read beside a
+  passing lower threshold could yield `nominal` + `computed`.
 
 - `with_status` threshold lookups are now single-flight and run under the worker ceiling
   (#238, completing #220). Repeated or concurrent calls for the same

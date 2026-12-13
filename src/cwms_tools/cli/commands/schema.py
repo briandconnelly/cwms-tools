@@ -369,7 +369,8 @@ def _commands() -> list[dict[str, Any]]:
                 "level; big offices often hit the 8 s budget, and on timeout the "
                 "value is still returned). Pass --with-status to opt in; the "
                 "response always carries `level_lookup_status` so callers can distinguish "
-                "skipped/computed/timed_out/unavailable."
+                "skipped/computed/partial/timed_out/no_levels/lookup_failed; "
+                "`partial` forces status_class `unknown` and lists `thresholds_unresolved`."
             ),
         },
         {

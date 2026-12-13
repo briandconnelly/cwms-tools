@@ -690,7 +690,7 @@ def test_threshold_wait_is_clamped_to_the_overall_deadline(monkeypatch) -> None:
             at=datetime.now(UTC),
         )
     gate.set()
-    assert out == ([], "unknown", "timed_out")
+    assert out == ([], "unknown", "timed_out", [])
     assert time.monotonic() - started < 0.3 + SLACK_S  # the lookup blocks for 10 s
 
 
@@ -713,7 +713,7 @@ def test_threshold_lookup_does_not_start_when_the_budget_is_spent(monkeypatch) -
             unit="EN",
             at=datetime.now(UTC),
         )
-    assert out == ([], "unknown", "timed_out")
+    assert out == ([], "unknown", "timed_out", [])
     assert called == []
 
 

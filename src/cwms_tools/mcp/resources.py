@@ -292,6 +292,15 @@ def capability_contract_payload() -> dict[str, Any]:
                 "is a bare list of similar published codes (advisory alternatives, not "
                 "corrections); to use one, re-call with it as `parameter`."
             ),
+            "level_lookup_status": (
+                "With `with_status`, `partial` means some applicable levels did not "
+                "resolve: `status_class` is `unknown` (never a reassuring class from "
+                "incomplete data), `thresholds_active` keeps the resolved ones and "
+                "`thresholds_unresolved` lists `{level_id, reason}` for the rest. "
+                "`no_levels`: the listing succeeded but nothing usable exists; a retry "
+                "will not help. `lookup_failed`: the listing or every level read failed "
+                "upstream; a retry may help."
+            ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "
                 "the levels lookup keeps running in the background and the levels "
