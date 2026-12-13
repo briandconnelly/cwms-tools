@@ -627,7 +627,9 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
         default=None,
         description=(
             "Only with level_lookup_status 'lookup_failed': true when a retry may help "
-            "(the upstream error was temporary), false for a permanent failure such as a 404."
+            "(the upstream error was temporary, e.g. a failed page or malformed "
+            "pagination metadata), false for a permanent failure such as a 404 or an "
+            "exhausted page budget."
         ),
     )
     truncated: bool = False

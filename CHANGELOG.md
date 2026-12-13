@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The levels listing now follows CDA's `next-page` cursor (up to 10 pages, with
+  repeated-cursor detection and the per-call deadline checked between pages) instead
+  of reading only the first 100 rows (#226). A listing that cannot be completed (a
+  failed later page, a repeated cursor, an exhausted page budget, or fewer rows than
+  CDA's `total`) is never cached and is reported as `level_lookup_status:
+  lookup_failed`, never as a `computed` classification. A caller whose wait expires
+  before pagination finishes still gets `timed_out`; the lookup keeps running and
+  caches the listing only on complete success. Malformed or changing `total` and
+  malformed cursors are rejected; they are temporary, a page-budget exhaustion is not. The levels cache key is
+  revised, so first-page listings cached by earlier versions are not served as
+  complete.
+
 - `cwms_search_places` no longer hides a failed whole-office sibling lookup (#224). The
   failure is reported once per office in `partial_reasons` as
   `<office>: sibling_lookup_failed (<code>)` (unexpected errors as

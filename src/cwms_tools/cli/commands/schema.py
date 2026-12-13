@@ -390,12 +390,14 @@ def _commands() -> list[dict[str, Any]]:
             ),
             "notes": (
                 "Threshold classification against CWMS Location Levels is OFF "
-                "by default (the lookup adds a /levels listing plus one read per "
-                "level; big offices often hit the 8 s budget, and on timeout the "
+                "by default (the lookup adds a paged /levels listing, every page "
+                "read, plus one read per level; big offices often hit the 8 s budget, and on "
+                "timeout the "
                 "value is still returned). Pass --with-status to opt in; the "
                 "response always carries `level_lookup_status` so callers can distinguish "
                 "skipped/computed/partial/timed_out/no_levels/lookup_failed; "
-                "`partial` forces status_class `unknown` and lists `thresholds_unresolved`."
+                "`partial` (individual levels unresolved) forces status_class `unknown` and lists "
+                "`thresholds_unresolved`; an incomplete /levels listing is `lookup_failed`."
             ),
         },
         {
