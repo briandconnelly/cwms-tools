@@ -11,7 +11,6 @@ in `cwms_tools.mcp.tools`; the discovery resources and the
 
 from __future__ import annotations
 
-import threading
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import fastmcp
@@ -139,9 +138,35 @@ def _overview_source() -> SourceMeta:
 # matching FastMCP 4's own `resources/read` miss (was -32002 before MCP SDK v2).
 _RESOURCE_NOT_FOUND = -32602
 
-# Serializes build_server's save/override/restore of the process-global
-# `enable_subscriptions_listen` setting so concurrent builds cannot interleave.
-_LISTEN_SETTING_LOCK = threading.Lock()
+
+def _disable_subscriptions_listen(mcp: FastMCP) -> None:
+    """Stop this server, and only this one, from serving `subscriptions/listen`.
+
+    The catalog is static (tools and resources never change at runtime), so on
+    2026-07-28 connections the server advertises no `listChanged`/`subscribe`
+    and answers `subscriptions/listen` with -32601, as it did before FastMCP
+    4.2.5 began serving listen by default. FastMCP offers only a process-global
+    switch (`settings.enable_subscriptions_listen`), which would also change
+    unrelated servers in the process, so this undoes the per-instance wiring
+    instead: the SDK advertises listen exactly when its handler is registered,
+    and `FastMCP.notify_*` is a no-op without a subscription bus.
+
+    Relies on two private attributes; fails loudly at build time, and the
+    protocol-era tests fail, if a FastMCP upgrade moves them.
+    """
+    low = mcp._mcp_server
+    handlers = low._request_handlers
+    if "subscriptions/listen" not in handlers or not hasattr(low, "subscriptions"):
+        if fastmcp.settings.enable_subscriptions_listen:
+            msg = (
+                "FastMCP's subscriptions/listen wiring moved; update _disable_subscriptions_listen"
+            )
+            raise RuntimeError(msg)
+        return
+    del handlers["subscriptions/listen"]
+    low.subscriptions = None
+
+
 _RESOURCE_INTERNAL_ERROR = -32603
 
 
@@ -211,26 +236,13 @@ def build_server() -> FastMCP:
     Returns a new server every call so tests can stand up isolated instances
     without leaking registration state across tests.
     """
-    # The catalog is static (tools/resources never change at runtime), so the
-    # server does not serve `subscriptions/listen` on 2026-07-28 connections
-    # and advertises no modern-era `listChanged`/`subscribe` (FastMCP >= 4.2.5
-    # enables both by default). FastMCP reads the process-global setting once,
-    # while constructing the low-level server, so it is flipped only for this
-    # construction and restored afterwards, leaving other servers in the
-    # process untouched. A lock serializes concurrent build_server() calls; it
-    # cannot protect an unrelated FastMCP() built in another thread meanwhile.
-    with _LISTEN_SETTING_LOCK:
-        previous_listen = fastmcp.settings.enable_subscriptions_listen
-        fastmcp.settings.enable_subscriptions_listen = False
-        try:
-            mcp = FastMCP(
-                name=SERVER_NAME,
-                instructions=INSTRUCTIONS,
-                version=PKG_VERSION,
-                middleware=[_ResourceMissUri()],
-            )
-        finally:
-            fastmcp.settings.enable_subscriptions_listen = previous_listen
+    mcp = FastMCP(
+        name=SERVER_NAME,
+        instructions=INSTRUCTIONS,
+        version=PKG_VERSION,
+        middleware=[_ResourceMissUri()],
+    )
+    _disable_subscriptions_listen(mcp)
 
     # ----------------------------------------------------------------------
     # Resources

@@ -18,14 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On `2026-07-28` connections the server keeps advertising no `listChanged` or
   `resources.subscribe` and answers `subscriptions/listen` with `-32601`, as it did on
   4.0.11. FastMCP 4.2.5+ serves listen streams by default; this server's catalog is
-  static, so `build_server()` opts out for its own construction only.
+  static, so `build_server()` removes the listen handler from its own server; the
+  process-global FastMCP setting and other servers in the process are untouched.
 
 ### Added
 
 - Tests that both MCP protocol eras (`2026-07-28` and `2025-11-25`) serve the same
   tools, resources, instructions, results and error shapes, in memory and through
-  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out holds
-  when servers are built concurrently.
+  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out does
+  not reach other FastMCP servers in the process.
 
 ## [0.11.0] - 2026-12-13
 

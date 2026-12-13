@@ -20,7 +20,6 @@ import socket
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import anyio
@@ -69,8 +68,14 @@ async def _snapshot(client: Client, expected_version: str) -> dict[str, Any]:
         t.name: t.model_dump(mode="json", exclude_none=True, by_alias=True)
         for t in await client.list_tools()
     }
-    resources = sorted(str(r.uri) for r in await client.list_resources())
-    templates = sorted(t.uri_template for t in await client.list_resource_templates())
+    resources = {
+        str(r.uri): r.model_dump(mode="json", exclude_none=True, by_alias=True)
+        for r in await client.list_resources()
+    }
+    templates = {
+        t.uri_template: t.model_dump(mode="json", exclude_none=True, by_alias=True)
+        for t in await client.list_resource_templates()
+    }
 
     ok = await client.call_tool(
         "cwms_get_overview_section", {"section_id": "orientation"}, raise_on_error=False
@@ -146,18 +151,20 @@ async def test_modern_era_refuses_subscriptions_listen() -> None:
     assert exc.value.error.code == -32601
 
 
-def test_concurrent_builds_all_opt_out_and_restore() -> None:
+def test_opt_out_is_instance_local() -> None:
     before = fastmcp.settings.enable_subscriptions_listen
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        servers = list(pool.map(lambda _: build_server(), range(32)))
-    assert all(s._mcp_server.subscriptions is None for s in servers)
+    ours = build_server()
+    other = fastmcp.FastMCP("other")
+    assert ours._mcp_server.subscriptions is None
+    assert "subscriptions/listen" not in ours._mcp_server._request_handlers
     assert fastmcp.settings.enable_subscriptions_listen is before
+    assert other._mcp_server.subscriptions is not None
+    assert "subscriptions/listen" in other._mcp_server._request_handlers
 
 
-def test_build_server_restores_listen_setting() -> None:
-    before = fastmcp.settings.enable_subscriptions_listen
-    build_server()
-    assert fastmcp.settings.enable_subscriptions_listen is before
+def test_opt_out_tolerates_global_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fastmcp.settings, "enable_subscriptions_listen", False)
+    assert build_server()._mcp_server.subscriptions is None
 
 
 # --------------------------------------------------------------------------

@@ -33,8 +33,8 @@ VERIFIED: Final[dict[str, str]] = {
         "handshake revisions the SDK accepts were not separately tested."
     ),
     "subscriptions_listen_disabled": (
-        "build_server() turns off settings.enable_subscriptions_listen for its "
-        "own construction, so 2026-07-28 connections advertise no "
+        "build_server() removes its own server's subscriptions/listen handler "
+        "and bus (leaving the global setting alone), so 2026-07-28 connections advertise no "
         "listChanged/subscribe and subscriptions/listen answers -32601: the "
         "catalog is static, as it was before FastMCP 4.2.5 served listen."
     ),
