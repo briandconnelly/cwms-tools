@@ -36,7 +36,7 @@ from cwms_tools.core.errors import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 
 def failure_summary(exc: BaseException) -> str:
@@ -156,7 +156,7 @@ def require_collection(
 @contextmanager
 def upstream_call(
     endpoint: str, *, operation: str, page_selector: str | None = None
-) -> Iterator[None]:
+) -> Generator[None]:
     """Re-raise upstream failures inside the block as `CwmsToolsError`.
 
     `page_selector` is for a block that pages through `cwms.api.get_with_paging`:

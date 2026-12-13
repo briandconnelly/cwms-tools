@@ -29,7 +29,7 @@ from requests.exceptions import Timeout
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 DEFAULT_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_READ_TIMEOUT_S = 30.0
@@ -97,7 +97,7 @@ def clear() -> None:
 
 
 @contextmanager
-def scope() -> Iterator[None]:
+def scope() -> Generator[None]:
     """Run the block under a fresh overall budget, restoring the previous one after."""
     token = _deadline.set(time.monotonic() + overall_deadline())
     try:

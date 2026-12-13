@@ -164,11 +164,11 @@ class _WatchedPoolMixin:
 
 
 class _WatchedHTTPPool(_WatchedPoolMixin, HTTPConnectionPool):
-    ConnectionCls = _WatchedHTTPConnection
+    ConnectionCls = _WatchedHTTPConnection  # ty: ignore[invalid-assignment]  # urllib3 types this as a Protocol
 
 
 class _WatchedHTTPSPool(_WatchedPoolMixin, HTTPSConnectionPool):
-    ConnectionCls = _WatchedHTTPSConnection
+    ConnectionCls = _WatchedHTTPSConnection  # ty: ignore[invalid-assignment]  # urllib3 types this as a Protocol
 
 
 _POOL_CLASSES = {"http": _WatchedHTTPPool, "https": _WatchedHTTPSPool}
