@@ -192,9 +192,10 @@ def live_session(tmp_path, monkeypatch: pytest.MonkeyPatch):
     session._state["config"] = None
 
 
-def _mcp_value() -> tuple[bool, dict]:
+def _mcp_value(server=None) -> tuple[bool, dict]:
+    server = server or build_server()
     result = asyncio.run(
-        build_server().call_tool(
+        server.call_tool(
             "cwms_get_value", arguments={"office": "SWT", "name": "FOSS", "parameter": "Elev"}
         )
     )
@@ -238,8 +239,9 @@ def test_mcp_stalled_server_returns_timeout_envelope_within_budget(
 ) -> None:
     _timeouts(monkeypatch, connect="0.5", read=read, total=total)
     live_session(silent.port)
+    server = build_server()  # built before the clock starts: only the call is timed
     started = time.monotonic()
-    is_error, payload = _mcp_value()
+    is_error, payload = _mcp_value(server)
     assert time.monotonic() - started < min(float(read), float(total)) + SLACK_S
     assert is_error is True
     _assert_timeout_envelope(payload["error"])
@@ -871,8 +873,9 @@ def test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_qu
     one_worker, monkeypatch
 ) -> None:
     monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
+    server = build_server()  # built before the clock starts: only the call is timed
     started = time.monotonic()
-    result = asyncio.run(build_server().call_tool("cwms_list_offices", arguments={}))
+    result = asyncio.run(server.call_tool("cwms_list_offices", arguments={}))
     assert time.monotonic() - started < 0.3 + 0.25 + SLACK_S  # the worker is held for 10 s
     assert result.is_error is True
     err = (result.structured_content or {}).get("result", {})["error"]
@@ -992,8 +995,10 @@ def test_offices_resource_reports_a_deadline_as_a_structured_jsonrpc_error(
 
     monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
 
+    server = build_server()  # built before the clock starts: only the read is timed
+
     async def read() -> None:
-        await build_server().read_resource("cwms://offices")
+        await server.read_resource("cwms://offices")
 
     started = time.monotonic()
     with pytest.raises(Exception) as exc:  # noqa: PT011

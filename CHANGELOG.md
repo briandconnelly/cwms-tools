@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- History summary and latest-point selection now order points by parsed instant instead of
+  comparing timestamp strings (#230), so mixed-precision (`...:00Z` vs `...:00.500Z`) or
+  mixed-offset timestamps no longer misorder `first`/`last`/`delta` or the latest value.
+  Points with unparseable timestamps are never chosen; of identical instants the
+  last-listed wins.
 - Upstream requests are now bounded (#220, transport part): default connect (5 s) and
   read (30 s) timeouts, a retry policy owned by cwms-tools (up to 3 retries on
   429/502/503/504 and connection errors, capped backoff, `Retry-After` honored
