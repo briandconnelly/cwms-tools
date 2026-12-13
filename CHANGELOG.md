@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - History summaries and latest readings now order whole and fractional seconds correctly (#230).
-
 - A blank optional bundle setting no longer reaches the API as a literal
   placeholder. Claude Desktop passes an unset `operator_email` through as
   `${user_config.operator_email}`, which was sent as the `From:` header. A blank

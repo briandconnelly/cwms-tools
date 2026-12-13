@@ -1410,7 +1410,7 @@ def test_require_window_rejects_naive_datetime() -> None:
     assert _details(ex.value).field == "begin"
 
 
-def test_subsecond_order():
+def test_summary_and_latest_order_fractional_seconds_chronologically() -> None:
     early = {"timestamp": "2025-01-01T00:00:00Z", "value": 4}
     late = {"timestamp": "2025-01-01T00:00:00.500Z", "value": 7}
     points = [late, early]
@@ -1418,3 +1418,12 @@ def test_subsecond_order():
     assert summary is not None
     assert (summary["first"], summary["last"], summary["delta"]) == (4, 7, 3)
     assert timeseries._latest_point(points) == late
+
+
+def test_summary_and_latest_treat_unreadable_timestamps_as_oldest() -> None:
+    known = {"timestamp": "2025-01-01T00:00:00Z", "value": 4}
+    points = [known, {"timestamp": "invalid", "value": 7}]
+    summary = values._summarize(points)
+    assert summary is not None
+    assert (summary["first"], summary["last"]) == (7, 4)
+    assert timeseries._latest_point(points) == known

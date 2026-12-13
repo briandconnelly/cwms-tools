@@ -502,23 +502,21 @@ def _raw_cap_truncation_hint(*, upstream_truncated: bool, next_begin: str | None
 def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     """First/last/min/max/mean/delta/count over the non-null observations.
 
-    `first`/`last` are by timestamp (earliest/latest), derived independently of
-    the input ordering — RFC3339 UTC timestamps sort lexicographically, so an
-    out-of-order or unsorted window still yields correct first/last/delta. Only
-    observations that have both a numeric value AND a string timestamp are
-    considered (consistent with `timeseries._latest_point`), so a value with no
-    timestamp can't skew first/last. Timestamps are not re-parsed here — the
-    upstream emits RFC3339 UTC strings that sort correctly as-is. Returns None
-    when the window holds no such observations.
+    Order numeric observations by parsed time so fractional seconds and
+    offsets compare chronologically. As in `_latest_point`, unreadable
+    timestamps sort before valid ones. Return None if no numeric observation
+    has a nonempty string timestamp.
     """
     numeric = [
         v
         for v in values
-        if isinstance(v.get("value"), (int, float)) and isinstance(v.get("timestamp"), str)
+        if isinstance(v.get("value"), (int, float))
+        and isinstance(v.get("timestamp"), str)
+        and v.get("timestamp")
     ]
     if not numeric:
         return None
-    ordered = sorted(numeric, key=_timestamp_sort_key)
+    ordered = sorted(numeric, key=timeseries.observation_time_key)
     nums = [float(v["value"]) for v in ordered]
     return {
         "count": len(nums),

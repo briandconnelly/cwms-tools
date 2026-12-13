@@ -328,11 +328,16 @@ def parse_point_timestamp(point: dict[str, Any]) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def observation_time_key(point: dict[str, Any]) -> datetime:
+    """Rank unreadable timestamps before known observations."""
+    return parse_point_timestamp(point) or datetime.min.replace(tzinfo=UTC)
+
+
 def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     valid = [v for v in values if v.get("value") is not None and v.get("timestamp")]
     if not valid:
         return None
-    return max(valid, key=lambda v: parse_point_timestamp(v) or datetime.min.replace(tzinfo=UTC))
+    return max(valid, key=observation_time_key)
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:
