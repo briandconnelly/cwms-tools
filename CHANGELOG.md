@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-13
+
 ### Changed
 
 - **Breaking (response contract):** `level_lookup_status` no longer has `unavailable`; it
@@ -1319,7 +1321,8 @@ as both a [FastMCP 3](https://gofastmcp.com/) server and a
   ~68 offices) in v0.1.0; `cwms_publishers_for_parameter` answers
   from cached + bounded-fetch offices only.
 
-[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.7.0...v0.8.0
