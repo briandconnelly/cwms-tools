@@ -14,6 +14,7 @@ launch path over stdio and streamable HTTP, in each era.
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -95,7 +96,13 @@ async def _snapshot(client: Client, expected_version: str) -> dict[str, Any]:
     assert res_err["uri"] == "cwms://overview/nope"
     assert isinstance(res_err["request_id"], str)
 
+    contents = await client.read_resource("cwms://capabilities")
+    assert isinstance(contents[0], mcp_types.TextResourceContents)
+    capabilities = json.loads(contents[0].text)
+    assert capabilities["fingerprint"]
+
     return {
+        "fingerprint": capabilities["fingerprint"],
         "tools": tools,
         "resources": resources,
         "templates": templates,
