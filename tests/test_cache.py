@@ -209,14 +209,71 @@ def test_bypass_performs_no_disk_io(
     assert not target.exists()
 
 
-def test_bypass_leaves_existing_empty_dir_empty(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_bypass_leaves_existing_dir_intact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = Cache(directory=tmp_path)
+    seed.set("keep", "v", ttl=600)
+    seed.close()
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert before  # seeded
+
     monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
     cache = Cache(directory=tmp_path)
-    cache.set("k", 1, ttl=60)
+    cache.set("other", 1, ttl=60)
+    cache.delete("keep")
+    cache.clear()
     cache.close()
-    assert list(tmp_path.iterdir()) == []
+    monkeypatch.delenv("_CWMS_TOOLS_NO_CACHE")
+
+    check = Cache(directory=tmp_path)
+    try:
+        assert check.get("keep") == "v"
+        assert check.get("other") is None
+    finally:
+        check.close()
+
+
+def test_bypass_does_not_resolve_cache_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom() -> Path:
+        raise AssertionError("resolve_cache_dir called under bypass")
+
+    monkeypatch.setattr("cwms_tools.core.cache.resolve_cache_dir", boom)
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    cache = Cache()
+    cache.set("k", 1, ttl=60)
+    assert cache.get("k") is None
+    cache.delete("k")
+    cache.clear()
+    cache.close()
+
+
+def test_l2_lazy_init_is_thread_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    import diskcache
+
+    created: list[int] = []
+    real = diskcache.Cache
+
+    def slow(*a: object, **k: object) -> diskcache.Cache:
+        created.append(1)
+        time.sleep(0.05)
+        return real(*a, **k)
+
+    monkeypatch.setattr("cwms_tools.core.cache.diskcache.Cache", slow)
+    cache = Cache(directory=tmp_path / "c")
+    barrier = threading.Barrier(8)
+
+    def worker() -> None:
+        barrier.wait()
+        cache.set("k", 1, ttl=60)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    cache.close()
+    assert len(created) == 1
 
 
 def test_resolve_cache_dir_ignores_override_when_isolated(

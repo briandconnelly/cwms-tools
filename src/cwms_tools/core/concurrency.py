@@ -48,6 +48,7 @@ def max_workers() -> int:
 
 _lock = threading.Lock()
 _state: dict[str, ThreadPoolExecutor | None] = {"executor": None}
+_closed: list[bool] = [False]
 
 
 def fanout_budget() -> int:
@@ -68,6 +69,8 @@ def get_executor() -> ThreadPoolExecutor:
     size is fixed at creation. Test seams can monkeypatch this.
     """
     with _lock:
+        if _closed[0]:
+            raise RuntimeError("cwms-tools executor is shut down")
         executor = _state["executor"]
         if executor is None:
             executor = ThreadPoolExecutor(
@@ -101,13 +104,21 @@ async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> 
     return await loop.run_in_executor(get_executor(), fn, *args)
 
 
+def _reset_for_tests() -> None:
+    """Test seam: drop any pool and reopen the module for use."""
+    shutdown()
+    with _lock:
+        _closed[0] = False
+
+
 def shutdown(*, wait: bool = True) -> None:
     """Shut down the executor if one was created. Called from lifecycle hooks.
 
-    Never instantiates a pool just to close it. A later `get_executor()` makes a
-    fresh one.
+    Never instantiates a pool just to close it. After shutdown, `get_executor()`
+    (and so `submit`/`run_sync`) raises `RuntimeError`, like a shut-down pool.
     """
     with _lock:
+        _closed[0] = True
         executor = _state["executor"]
         _state["executor"] = None
     if executor is not None:

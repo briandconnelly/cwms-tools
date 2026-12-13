@@ -61,9 +61,9 @@ def test_executor_is_singleton() -> None:
 
 @pytest.fixture
 def fresh_executor():
-    concurrency.shutdown()
+    concurrency._reset_for_tests()
     yield
-    concurrency.shutdown()
+    concurrency._reset_for_tests()
 
 
 def test_max_workers_reads_env_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,7 +124,17 @@ def test_concurrent_first_access_creates_one_executor(
     assert len({id(r) for r in results}) == 1
 
 
-def test_get_executor_recreates_after_shutdown(fresh_executor: None) -> None:
-    first = concurrency.get_executor()
+def test_use_after_shutdown_raises(fresh_executor: None) -> None:
+    concurrency.get_executor()
     concurrency.shutdown()
-    assert concurrency.get_executor() is not first
+    with pytest.raises(RuntimeError):
+        concurrency.get_executor()
+    with pytest.raises(RuntimeError):
+        concurrency.submit(lambda: 1)
+
+    async def go() -> int:
+        return await concurrency.run_sync(lambda: 1)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(go())
+    assert concurrency._state["executor"] is None

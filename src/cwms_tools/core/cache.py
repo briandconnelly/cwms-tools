@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 from collections import OrderedDict
 from contextlib import suppress
@@ -143,7 +144,10 @@ class Cache:
         *,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self._dir = directory if directory is not None else resolve_cache_dir()
+        # Resolved lazily (see `directory`) so a bypassed run never resolves paths.
+        self._explicit_dir = directory
+        self._dir_resolved: Path | None = None
+        self._l2_lock = threading.Lock()
         # `clock` must read the wall clock diskcache stamps expiries with; it is
         # injectable so tests can expire L1 entries without sleeping.
         self._clock = clock
@@ -158,11 +162,20 @@ class Cache:
         return os.environ.get("_CWMS_TOOLS_NO_CACHE") == "1"
 
     @property
+    def _dir(self) -> Path:
+        if self._dir_resolved is None:
+            self._dir_resolved = (
+                self._explicit_dir if self._explicit_dir is not None else resolve_cache_dir()
+            )
+        return self._dir_resolved
+
+    @property
     def _l2(self) -> diskcache.Cache:
-        if self._l2_store is None:
-            self._dir.mkdir(parents=True, exist_ok=True)
-            self._l2_store = diskcache.Cache(str(self._dir))
-        return self._l2_store
+        with self._l2_lock:
+            if self._l2_store is None:
+                self._dir.mkdir(parents=True, exist_ok=True)
+                self._l2_store = diskcache.Cache(str(self._dir))
+            return self._l2_store
 
     @property
     def directory(self) -> Path:
@@ -188,6 +201,8 @@ class Cache:
         self._l2.set(key, value, expire=ttl)
 
     def delete(self, key: str) -> None:
+        if self._bypassed():
+            return
         self._l1.delete(key)
         if self._l2_store is None and not self._dir.exists():
             return
@@ -195,15 +210,18 @@ class Cache:
             self._l2.delete(key)
 
     def clear(self) -> None:
+        if self._bypassed():
+            return
         self._l1.clear()
         if self._l2_store is None and not self._dir.exists():
             return
         self._l2.clear()
 
     def close(self) -> None:
-        if self._l2_store is not None:
-            self._l2_store.close()
-            self._l2_store = None
+        with self._l2_lock:
+            if self._l2_store is not None:
+                self._l2_store.close()
+                self._l2_store = None
 
     def ttl_for(self, namespace: str) -> int | None:
         return NAMESPACE_TTLS.get(namespace)

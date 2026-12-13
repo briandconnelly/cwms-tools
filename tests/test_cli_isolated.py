@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import subprocess
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 import cwms
@@ -81,10 +83,13 @@ def test_bypassed_cached_command_leaves_cache_dir_untouched(
     # --isolated ignores the override; point the default location at tmp too so a
     # leak would be visible rather than touching the real user cache.
     monkeypatch.setattr("cwms_tools.core.cache.user_cache_dir", lambda *a, **k: str(cache_dir))
-    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as mocked:
         mocked.add(responses.GET, f"{API_ROOT}offices", json=_OFFICES, status=200)
         result = runner.invoke(app, ["--machine", flag, "offices"])
     assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["partial"] is False
+    assert {o["name"] for o in payload["offices"]} == {"NWO"}
     set_cache(None)
     if preexisting:
         assert list(cache_dir.iterdir()) == []
@@ -98,10 +103,66 @@ def test_unbypassed_cached_command_does_write(
     """Positive control: the instrument above can see a write."""
     cache_dir = tmp_path / "cache"
     monkeypatch.setenv("CWMS_TOOLS_CACHE_DIR", str(cache_dir))
-    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as mocked:
         mocked.add(responses.GET, f"{API_ROOT}offices", json=_OFFICES, status=200)
         result = runner.invoke(app, ["--machine", "offices"])
     assert result.exit_code == 0, result.stdout
     set_cache(None)
     assert cache_dir.is_dir()
+    assert any(cache_dir.iterdir())
+
+
+class _Stub(http.server.BaseHTTPRequestHandler):
+    hits: list[str] = []  # noqa: RUF012
+
+    def do_GET(self) -> None:
+        type(self).hits.append(self.path)
+        body = json.dumps(_OFFICES).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def stub_api():
+    _Stub.hits = []
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Stub)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{server.server_port}/cwms-data/"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("preexisting", [False, True])
+def test_subprocess_no_cache_leaves_cache_dir_untouched(
+    stub_api: str, tmp_path: Path, preexisting: bool
+) -> None:
+    cache_dir = tmp_path / "cache"
+    if preexisting:
+        cache_dir.mkdir()
+    env = {"CWMS_TOOLS_API_ROOT": stub_api, "CWMS_TOOLS_CACHE_DIR": str(cache_dir)}
+    result = _run_cli("--machine", "--no-cache", "offices", env_extra=env)
+    assert result.returncode == 0, result.stderr
+    assert _Stub.hits, "stub API was never contacted"
+    payload = json.loads(result.stdout)
+    assert payload["partial"] is False
+    assert {o["name"] for o in payload["offices"]} == {"NWO"}
+    if preexisting:
+        assert list(cache_dir.iterdir()) == []
+    else:
+        assert not cache_dir.exists()
+
+
+def test_subprocess_unbypassed_writes_cache_dir(stub_api: str, tmp_path: Path) -> None:
+    """Positive control for the subprocess harness."""
+    cache_dir = tmp_path / "cache"
+    env = {"CWMS_TOOLS_API_ROOT": stub_api, "CWMS_TOOLS_CACHE_DIR": str(cache_dir)}
+    result = _run_cli("--machine", "offices", env_extra=env)
+    assert result.returncode == 0, result.stderr
     assert any(cache_dir.iterdir())
