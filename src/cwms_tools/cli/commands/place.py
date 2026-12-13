@@ -104,7 +104,7 @@ def search(
                 "(e.g. Temp-Water, Elev, Flow-In). When set, non-publishing "
                 "rows are dropped — except barren parents whose `data_at` "
                 "siblings publish it. `nearby_non_matching_count` reflects "
-                "the confirmed non-matches filtered out; rows whose sibling "
+                "the confirmed non-matches filtered out; barren rows whose sibling "
                 "lookup failed (`sibling_lookup_failed` in `partial_reasons`) "
                 "can be absent from both results and the count. If every match is dropped and no "
                 "office catalog read publishes the code, the response may add "
@@ -181,7 +181,7 @@ def search(
     `temporary_errors_not_retried` for the caller to retry explicitly. A
     `<office>: sibling_lookup_failed (<code>)` reason means the office was
     searched but its whole-office sibling lookup failed: `data_at` and
-    `--parameter` sibling discovery are incomplete there, and unresolved rows
+    `--parameter` sibling discovery are incomplete there, and unresolved barren rows
     may be missing from results and from `nearby_non_matching_count`.
     """
     if limit < 0:

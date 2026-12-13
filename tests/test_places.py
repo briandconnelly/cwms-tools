@@ -2818,3 +2818,15 @@ def test_fallback_failure_only_in_failed_office_is_counted_for_others(monkeypatc
     out = places.search_places("x", office="SAM", parameter="Temp-Water")
     assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
     assert out["nearby_non_matching_count"] == 1
+
+
+def test_fallback_failure_still_counts_data_bearing_non_matches(monkeypatch):
+    """Copilot #252: a data-bearing row can never be kept via siblings, so it is a
+    confirmed non-match even when its office's whole-office read failed."""
+    rows = [_published("Gage", "Volt-Battery"), _row("Barren")]
+    _gather_returning(monkeypatch, [rows])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("x", office="SAM", parameter="Temp-Water")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["nearby_non_matching_count"] == 1

@@ -150,7 +150,7 @@ def search_places(
     `partial_reasons` (`<code>` is the ErrorCode value, or
     `internal_error: <ExcType>` for an unexpected error, never its message) with
     `partial: true`, on the `parameter` path and the no-parameter `data_at`
-    path alike; rows left unresolved there can be absent from both `results`
+    path alike; unresolved barren rows there can be absent from both `results`
     and the count.
 
     `limit` caps the number of results returned (default 50). Broad
@@ -843,7 +843,8 @@ def _apply_parameter_filter(
     `parameter_suggestions` (#97), at no extra catalog cost. `failed`, when
     given, is filled with `office -> cause` for each whole-office read that
     failed (#224): rows whose sibling lookup was unresolved are neither
-    promoted nor counted as confirmed non-matches in `dropped_count`.
+    promoted, and barren rows are not counted as confirmed non-matches in
+    `dropped_count` (data-bearing non-matches still are).
 
     When `parameter` is set, also pulls in *co-located siblings publishing
     the parameter* from the broader (unfiltered) office catalog, even
@@ -914,7 +915,9 @@ def _apply_parameter_filter(
             # as an explicit discovery hint alongside the promoted siblings.
             row["data_at"] = sorted(promoted_here)
             kept.append(row)
-        elif row["office_id"] not in failed_offices:
+        elif row.get("parameter_count", 0) > 0 or row["office_id"] not in failed_offices:
+            # Data-bearing rows are never kept via siblings, so they stay confirmed
+            # non-matches; only a barren row in a failed office is unresolved (#224).
             dropped += 1
 
     _append_unique_promotions(kept, enriched, promoted_rows)

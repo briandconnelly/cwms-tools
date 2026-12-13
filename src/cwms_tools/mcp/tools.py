@@ -224,7 +224,7 @@ def register_place_tools(mcp: FastMCP) -> None:
             str | None,
             "Filter to locations publishing this parameter; ghost parents "
             "with a `data_at` match are kept. Confirmed non-matches counted in "
-            "`nearby_non_matching_count` (rows unresolved by a failed sibling lookup, "
+            "`nearby_non_matching_count` (barren rows unresolved by a failed sibling lookup, "
             "see `sibling_lookup_failed` in `partial_reasons`, may be in neither); if all "
             "matches drop and no office read publishes it, may add "
             "`parameter_suggestions`.",

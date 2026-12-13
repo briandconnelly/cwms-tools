@@ -298,7 +298,7 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
         default=None,
         description=(
             "Confirmed non-matches dropped for not publishing `parameter`, when set; "
-            "omitted otherwise. Rows left unresolved by a failed sibling lookup "
+            "omitted otherwise. Barren rows left unresolved by a failed sibling lookup "
             "(`sibling_lookup_failed` in `partial_reasons`) can be absent from both "
             "`results` and this count."
         ),
