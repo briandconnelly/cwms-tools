@@ -9,7 +9,7 @@ Live-CDA tests are marked `integration` and skipped unless `--run-integration`
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from pathlib import Path
 
 import pytest
@@ -115,3 +115,17 @@ def _offline_office_directory(request: pytest.FixtureRequest, monkeypatch: pytes
 def validating_directory() -> None:
     """Marker fixture: run this test with real office-code validation."""
     return None
+
+
+def stub_retry_sleep_applies(keywords: Container[str]) -> bool:
+    """Live `integration` tests keep the real retry backoff; everything else stubs it."""
+    return "integration" not in keywords
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mocked 5xx/429 responses must not make the retry policy really sleep (#220)."""
+    from cwms_tools.core import transport
+
+    if stub_retry_sleep_applies(request.keywords):
+        monkeypatch.setattr(transport, "_sleep", lambda _s: None)

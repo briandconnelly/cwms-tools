@@ -1,6 +1,6 @@
 [project]
 name = "cwms-tools"
-version = "0.10.0"
+version = "0.11.0"
 description = "Agent-friendly tools (MCP server and CLI) for the USACE Corps Water Management System (CWMS) Data API."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -62,6 +62,7 @@ dev = [
     "ty>=0.0.1a1",
     "prek>=0.2",
     "jsonschema>=4.26.0",
+    "pytest-xdist>=3.9.0",
 ]
 
 [build-system]

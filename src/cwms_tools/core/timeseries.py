@@ -7,12 +7,13 @@ detects the silent truncation at the upstream `page_size=300000` cap.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import cwms.timeseries.timeseries as ts_api
 
-from cwms_tools.core import catalog, depth, publishers
+from cwms_tools.core import catalog, deadline, depth, publishers, timeutil
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, RepairIntent
 from cwms_tools.core.upstream import require_collection, upstream_call
 
@@ -80,6 +81,68 @@ def fetch_window(
     }
 
 
+_TAIL_FLOOR = timedelta(hours=1)
+_TAIL_MIN = timedelta(minutes=1)
+_INTERVAL_UNITS = {
+    "Second": timedelta(seconds=1),
+    "Minute": timedelta(minutes=1),
+    "Hour": timedelta(hours=1),
+    "Day": timedelta(days=1),
+    "Week": timedelta(weeks=1),
+    "Month": timedelta(days=31),
+    "Year": timedelta(days=366),
+}
+_INTERVAL_RE = re.compile(r"~?(\d{1,6})(Second|Minute|Hour|Day|Week|Month|Year)s?(?:Local)?")
+
+
+def _interval_span(ts_id: str) -> timedelta | None:
+    """Nominal cadence from the ts_id interval segment (`15Minutes`, `~1Day`), or None
+    when irregular (`0`) or unparseable."""
+    parts = publishers.parse_ts_id(ts_id)
+    if parts is None:
+        return None
+    match = _INTERVAL_RE.fullmatch(parts.interval)
+    if match is None:
+        return None
+    try:
+        span = int(match.group(1)) * _INTERVAL_UNITS[match.group(2)]
+        _ = 3 * span  # the tail sizing multiplies by 3; reject if unrepresentable
+    except OverflowError:
+        return None
+    return span if span > timedelta(0) else None
+
+
+def _tail_windows(ts_id: str, window: timedelta) -> list[timedelta]:
+    """Tail lengths to try, longest first, never longer than the original window.
+
+    The first covers ~3 samples of a known cadence (floor 1 h); the retry is a
+    twelfth of it (floor 1 min), for a series so dense even that truncates.
+    """
+    interval = _interval_span(ts_id)
+    first = max(_TAIL_FLOOR, 3 * interval) if interval is not None else _TAIL_FLOOR
+    first = min(first, window)
+    second = min(max(_TAIL_MIN, first / 12), first)
+    return [first] if second >= first else [first, second]
+
+
+def _truncated_latest_error(ts_id: str) -> CwmsToolsError:
+    return CwmsToolsError.of(
+        ErrorCode.UPSTREAM_ERROR,
+        f"Could not determine the latest value for {ts_id}: the look-back read hit the "
+        f"upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP} points, so its newest points "
+        "were cut off, and a short re-read of the most recent period was also "
+        "truncated or held no value.",
+        field="window_hours",
+        reason=(
+            "Retry with a smaller window_hours, or read a bounded span with "
+            "cwms_get_history (begin_iso/end_iso) and rollup='hourly'."
+        ),
+        temporary=True,
+        retry_after_ms=deadline.TIMEOUT_RETRY_AFTER_MS,
+        endpoints_called=["/timeseries"],
+    )
+
+
 def fetch_latest(
     ts_id: str,
     *,
@@ -87,19 +150,30 @@ def fetch_latest(
     window: timedelta = timedelta(hours=24),
     unit: str = "EN",
 ) -> dict[str, Any]:
-    """Fetch the most recent observation in the last `window` seconds.
+    """Fetch the most recent observation in the last `window`.
 
     Returns the highest-timestamp row with `value` populated, or None if the
-    window is empty.
+    window is empty. A read truncated at the upstream page cap loses its NEWEST
+    points, so its last point is not the latest (#240): a short tail anchored at
+    the original end is re-read instead, and only a complete tail holding a value
+    is accepted. Otherwise a temporary `upstream_error` is raised; a stale point
+    is never returned.
     """
     end = datetime.now(tz=UTC)
     begin = end - window
     series = fetch_window(ts_id, office=office, begin=begin, end=end, unit=unit)
-    latest = _latest_point(series["values"])
-    return {
-        **series,
-        "latest": latest,
-    }
+    if not series.get("truncated"):
+        return {**series, "latest": _latest_point(series["values"])}
+    for tail in _tail_windows(ts_id, window):
+        deadline.check()
+        recovered = fetch_window(ts_id, office=office, begin=end - tail, end=end, unit=unit)
+        if recovered.get("truncated"):
+            continue
+        latest = _latest_point(recovered["values"])
+        if latest is not None:
+            return {**recovered, "latest": latest}
+        break  # a complete tail with no value; a shorter one cannot hold more
+    raise _truncated_latest_error(ts_id)
 
 
 def require_canonical_ts_id(
@@ -313,10 +387,12 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
-    valid = [v for v in values if v.get("value") is not None and v.get("timestamp")]
-    if not valid:
-        return None
-    return max(valid, key=lambda v: v["timestamp"])
+    """Chronologically latest point with a value and a parseable timestamp.
+
+    Unparseable timestamps are never selected; of points at the identical
+    instant the last-listed wins.
+    """
+    return timeutil.latest_point([v for v in values if v.get("value") is not None])
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:

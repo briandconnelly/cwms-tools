@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from typing import Annotated
 
 import typer
@@ -18,7 +17,7 @@ from cwms_tools.cli.render import (
     localize_repair,
     rewrite_error_field,
 )
-from cwms_tools.core import shaping, values
+from cwms_tools.core import deadline, shaping, timeutil, values
 from cwms_tools.core._compact import surface_payload
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, unexpected_wrapper_error
 from cwms_tools.core.models import (
@@ -78,7 +77,7 @@ def get(
         int,
         typer.Option(
             "--window-hours",
-            help="How far back to search for the most recent value, in hours.",
+            help="How far back to search for the most recent value, in hours (1 to 8784).",
         ),
     ] = 24,
     unit: Annotated[
@@ -100,8 +99,13 @@ def get(
                 "the value is still returned with "
                 "`level_lookup_status: 'timed_out'` and no thresholds. When ON "
                 "the response carries `status_class` plus `level_lookup_status` "
-                "(computed, timed_out, or unavailable when there are no "
-                "thresholds or the lookup failed)."
+                "(computed, partial, timed_out, no_levels or lookup_failed). "
+                "`partial` means some applicable levels did not resolve: "
+                "`status_class` is then `unknown`, `thresholds_active` holds the "
+                "resolved ones and `thresholds_unresolved` names the rest with a "
+                "reason. `no_levels`: nothing resolved and no upstream failure (a retry will not "
+                "change it); `lookup_failed`: the upstream lookup failed (a retry may "
+                "help when `level_lookup_temporary` is true)."
             ),
         ),
     ] = False,
@@ -135,14 +139,17 @@ def get(
         # envelope to stderr and exits before any aggregate is written.
         office, name, parameter = _parse_id(spec)
         try:
-            payload = values.get_value(
-                office,
-                name,
-                parameter,
-                window=timedelta(hours=window_hours),
-                unit=unit.value,
-                classify_against_levels=with_status,
-            )
+            # Each batch item gets its own per-call budget (#220).
+            window = timeutil.window_from_hours(window_hours)
+            with deadline.scope():
+                payload = values.get_value(
+                    office,
+                    name,
+                    parameter,
+                    window=window,
+                    unit=unit.value,
+                    classify_against_levels=with_status,
+                )
             payload = surface_payload(
                 ValueWithContextResponse, shaping.shape_value_detail(payload, detail)
             )
@@ -363,7 +370,9 @@ def profile(
         int,
         typer.Option(
             "--window-hours",
-            help="How far back to search for each sensor's most recent value, in hours.",
+            help=(
+                "How far back to search for each sensor's most recent value, in hours (1 to 8784)."
+            ),
         ),
     ] = 24,
     unit: Annotated[
@@ -391,9 +400,8 @@ def profile(
     """
     office, name, parameter = _parse_id(id_spec)
     try:
-        payload = values.get_profile(
-            office, name, parameter, window=timedelta(hours=window_hours), unit=unit.value
-        )
+        window = timeutil.window_from_hours(window_hours)
+        payload = values.get_profile(office, name, parameter, window=window, unit=unit.value)
         emit_model(ProfileResponse, shaping.shape_profile_detail(payload, detail))
     except CwmsToolsError as err:
         # No `--office` flag on this command — `id_spec` (this command's
