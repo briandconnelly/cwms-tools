@@ -78,8 +78,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         srv = self.server
-        srv.hits += 1  # ty: ignore[unresolved-attribute]
-        srv.script(self, srv.hits)  # ty: ignore[unresolved-attribute]
+        srv.hits += 1  # ty: ignore[missing-attribute]
+        srv.script(self, srv.hits)  # ty: ignore[missing-attribute]
 
 
 class _Scripted(http.server.ThreadingHTTPServer):
@@ -160,7 +160,7 @@ def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 def _session(port: int, *, max_attempts: int = transport.MAX_ATTEMPTS) -> requests.Session:
     s = requests.Session()
     transport.mount_bounded(s, pool_size=4, max_attempts=max_attempts)
-    s.root = f"http://127.0.0.1:{port}/cwms-data/"  # ty: ignore[unresolved-attribute]
+    s.root = f"http://127.0.0.1:{port}/cwms-data/"  # ty: ignore[missing-attribute]
     return s
 
 
@@ -915,7 +915,7 @@ def test_disarm_waits_for_an_in_flight_fire() -> None:
         proceed.wait(5)
         sock.shutdown(socket.SHUT_RDWR)
 
-    wd._kill = slow_kill  # ty: ignore[invalid-assignment]
+    wd._kill = slow_kill
     firing = threading.Thread(target=wd._fire)
     firing.start()
     assert in_kill.wait(5)

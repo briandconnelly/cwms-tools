@@ -254,13 +254,14 @@ class PlaceSummary(CompactDumpMixin, BaseModel):
 class SearchRepairHint(RepairHint):
     """A retryable next call to recover from a dead-end search (e.g. no office in scope)."""
 
-    next_step: Literal[
+    # Deliberate Pydantic field narrowing; ty 1.x flags it as a mutable override.
+    next_step: Literal[  # ty: ignore[incompatible-mutable-override]
         "no_offices_in_scope",
         "offices_skipped_for_budget",
         "cached_scope_incomplete",
         "match_found_offices_skipped",
     ]
-    message: str
+    message: str  # ty: ignore[incompatible-mutable-override]
 
 
 # What a finished search did not cover; informational, never auto-followed
