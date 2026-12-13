@@ -1314,7 +1314,7 @@ def test_get_value_dedupes_level_revisions_and_classifies_nominal_inside_conserv
     assert inactive["zone"] == "nominal"
 
 
-def test_get_value_with_no_levels_is_unknown_and_unavailable(configured) -> None:
+def test_get_value_with_no_levels_is_unknown_and_no_levels(configured) -> None:
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
         mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json=TS_CATALOG, status=200)
         mocked.add(
@@ -1329,7 +1329,7 @@ def test_get_value_with_no_levels_is_unknown_and_unavailable(configured) -> None
         mocked.add(responses.GET, f"{API_ROOT}levels", json={"levels": []}, status=200)
         payload = values.get_value("SWT", "FOSS", "Elev", classify_against_levels=True)
     assert payload["status_class"] == "unknown"
-    assert payload["level_lookup_status"] == "unavailable"
+    assert payload["level_lookup_status"] == "no_levels"
     assert payload["thresholds_active"] == []
 
 

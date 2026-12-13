@@ -67,15 +67,27 @@ def get_value(
     `classify_against_levels=True` to opt into the slower classified path.
 
     Response always carries `level_lookup_status` so the caller can
-    distinguish "skipped on purpose" from "attempted but unavailable":
+    distinguish "skipped on purpose" from "attempted but incomplete":
 
     - `"skipped"`: classification was not requested.
     - `"computed"`: thresholds were resolved and applied.
     - `"timed_out"`: the upstream level lookup exceeded the budget (or too many
       distinct lookups are pending). The shared lookup keeps running under its own
       deadline; a retry joins it, and the cached level listing may make it faster.
-    - `"unavailable"`: the lookup returned but no thresholds matched
-      (could be "no levels defined" or a transient upstream failure).
+    - `"partial"`: some applicable levels resolved and some did not (an
+      upstream fetch failed, a row was malformed, or the variety carries no
+      numeric value). `status_class` is `unknown` (a reassuring class built on
+      incomplete data is never reported); the resolved thresholds stay in
+      `thresholds_active` so a crossed one is still visible, and
+      `thresholds_unresolved` names the rest with a reason each.
+    - `"no_levels"`: the listing succeeded, nothing resolved and no level read
+      failed upstream (none defined, or none carries a numeric value);
+      `thresholds_unresolved` may be non-empty. Retrying will not change it.
+    - `"lookup_failed"`: the upstream lookup failed: the listing failed, or nothing
+      resolved and at least one level read failed (even beside non-numeric
+      levels). `level_lookup_temporary` says whether a retry may help (the
+      upstream error's `temporary` flag; any failed read being temporary
+      counts); each `fetch_failed` entry carries its own `temporary`.
 
     Thresholds are the level revisions in force at the observation
     timestamp and are evaluated there (seasonal levels at that instant);
@@ -95,13 +107,21 @@ def get_value(
 
     observed_at = _coerce_dt(timestamp) or datetime.now(tz=UTC)
     thresholds_active: list[dict[str, Any]] = []
+    thresholds_unresolved: list[dict[str, Any]] = []
+    level_lookup_temporary: bool | None = None
     status_class = "unknown"
     level_lookup_status = "skipped"
     if classify_against_levels and observation is not None:
         budget = (
             status_budget_seconds if status_budget_seconds is not None else _STATUS_BUDGET_SECONDS
         )
-        thresholds_active, status_class, level_lookup_status = _resolve_thresholds_with_timeout(
+        (
+            thresholds_active,
+            status_class,
+            level_lookup_status,
+            thresholds_unresolved,
+            level_lookup_temporary,
+        ) = _resolve_thresholds_with_timeout(
             timeout=budget,
             office=office,
             location=location,
@@ -123,6 +143,8 @@ def get_value(
         "status_class": status_class,
         "thresholds_active": thresholds_active,
         "level_lookup_status": level_lookup_status,
+        "thresholds_unresolved": thresholds_unresolved,
+        "level_lookup_temporary": level_lookup_temporary,
         "truncated": series.get("truncated", False),
         "truncation_hint": series.get("truncation_hint"),
     }
@@ -602,10 +624,29 @@ def _bucket_key(timestamp: str, rollup: str) -> str | None:
 
 @dataclass(frozen=True)
 class LevelOutcome:
-    """What happened to one applicable level during raw resolution (room for #221)."""
+    """What happened to one applicable level during raw resolution (#221).
+
+    `reason` is None when resolved, else one of `UNRESOLVED_REASONS`.
+    """
 
     level_id: str
-    ok: bool
+    reason: str | None = None
+    #: For `fetch_failed`: the upstream envelope's `temporary` flag (a retry may help).
+    temporary: bool | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.reason is None
+
+
+#: Why a level did not resolve: the value fetch raised upstream, the listing row lacked
+#: its ids, or the level carries no numeric value (unsupported variety, e.g. timeseries
+#: or virtual levels, or a non-numeric payload).
+REASON_FETCH_FAILED = "fetch_failed"
+REASON_MALFORMED = "malformed_row"
+REASON_NO_NUMERIC_VALUE = "no_numeric_value"
+_UNIDENTIFIED = "<unidentified>"
+UNRESOLVED_REASONS = (REASON_FETCH_FAILED, REASON_MALFORMED, REASON_NO_NUMERIC_VALUE)
 
 
 @dataclass(frozen=True)
@@ -619,6 +660,8 @@ class RawThresholds:
     candidates: tuple[dict[str, Any], ...] = ()
     outcomes: tuple[LevelOutcome, ...] = ()
     listing_failed: bool = False
+    #: When the listing failed: the upstream envelope's `temporary` flag.
+    listing_temporary: bool | None = None
 
 
 #: Distinct `(office, location, parameter, unit, at)` lookups allowed in flight at once.
@@ -693,6 +736,11 @@ def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
     return flight
 
 
+#: `(thresholds_active, status_class, level_lookup_status, thresholds_unresolved,
+#: level_lookup_temporary)`.
+_Classified = tuple[list[dict[str, Any]], str, str, list[dict[str, Any]], bool | None]
+
+
 def _resolve_thresholds_with_timeout(
     *,
     timeout: float,
@@ -702,7 +750,7 @@ def _resolve_thresholds_with_timeout(
     observation: float,
     unit: str,
     at: datetime,
-) -> tuple[list[dict[str, Any]], str, str]:
+) -> _Classified:
     """Classify `observation`, waiting at most `timeout` for the shared lookup.
 
     The raw threshold resolution (applicable levels and their values) is single-flight
@@ -716,31 +764,60 @@ def _resolve_thresholds_with_timeout(
     is cached, so a finished background lookup warms the listing, not per-level values.
     Each caller classifies against its own observation.
 
-    Returns `(thresholds_active, status_class, level_lookup_status)`.
-    `level_lookup_status` is one of: `computed`, `timed_out`,
-    `unavailable` (lookup completed but found no thresholds).
+    Returns `(thresholds_active, status_class, level_lookup_status, thresholds_unresolved,
+    level_lookup_temporary)`.
+    `level_lookup_status` is one of: `computed` (every applicable level resolved),
+    `partial` (some did not: class is forced to `unknown`), `timed_out`, `no_levels`
+    (listing succeeded, nothing resolved, no upstream failure) or `lookup_failed`
+    (listing failed, or nothing resolved and at least one read failed upstream; the
+    fifth element is then the `temporary` flag).
     """
     left = deadline.remaining()
     if left is not None and left <= 0:
-        return [], "unknown", "timed_out"  # budget already spent: don't start the lookup
+        return [], "unknown", "timed_out", [], None  # budget already spent: don't start the lookup
     flight = _start_flight((office, location, parameter, unit, at))
     if flight is None:
-        return [], "unknown", "timed_out"  # too many distinct lookups pending
+        return [], "unknown", "timed_out", [], None  # too many distinct lookups pending
     # Each caller stops waiting at min(its status budget, its own overall deadline).
     left = deadline.remaining()
     if left is not None:
         timeout = min(timeout, max(left, 0.0))
     if not flight.done.wait(timeout):
-        return [], "unknown", "timed_out"
+        return [], "unknown", "timed_out", [], None
     raw = flight.result
-    if flight.error is not None or raw is None:
-        return [], "unknown", "unavailable"
+    if flight.error is not None:
+        # An unexpected (non-upstream) error is a bug, not a failed lookup: surface it.
+        raise flight.error
+    if raw is None:  # pragma: no cover - done is set only after result or error
+        raise RuntimeError("threshold lookup finished without a result")
+    if raw.listing_failed:
+        return [], "unknown", "lookup_failed", [], raw.listing_temporary
+    return _classify_raw(raw, observation)
+
+
+def _classify_raw(raw: RawThresholds, observation: float) -> _Classified:
+    """Classify one caller's observation against shared raw results (#221)."""
+    unresolved: list[dict[str, Any]] = []
+    for o in raw.outcomes:
+        if o.reason:
+            entry: dict[str, Any] = {"level_id": o.level_id, "reason": o.reason}
+            if o.reason == REASON_FETCH_FAILED:
+                entry["temporary"] = bool(o.temporary)
+            unresolved.append(entry)
     status_class, thresholds = levels.classify(observation, list(raw.candidates))
-    if not thresholds and status_class == "unknown":
-        # Upstream failure, no levels defined, or none yielded a usable value.
-        # Report `unavailable` and let the caller decide whether to retry.
-        return thresholds, status_class, "unavailable"
-    return thresholds, status_class, "computed"
+    if not thresholds:
+        if any(o.reason == REASON_FETCH_FAILED for o in raw.outcomes):
+            # Nothing resolved and at least one level failed upstream: a retry may help.
+            temps = [bool(o.temporary) for o in raw.outcomes if o.reason == REASON_FETCH_FAILED]
+            return [], "unknown", "lookup_failed", unresolved, any(temps)
+        # Nothing usable and nothing failed upstream: none defined, or none carries a
+        # numeric value. A retry cannot change that.
+        return [], "unknown", "no_levels", unresolved, None
+    if unresolved:
+        # A reassuring class from incomplete data is worse than none: the unresolved
+        # level may be the one that was crossed. Keep the resolved relations visible.
+        return thresholds, "unknown", "partial", unresolved, None
+    return thresholds, status_class, "computed", [], None
 
 
 def _resolve_raw(
@@ -756,32 +833,41 @@ def _resolve_raw(
     One applicable revision per level id is evaluated. Observation-independent.
     """
     try:
-        rows = levels.applicable_revisions(
-            levels.list_levels(office, location=location, parameter=parameter), at=at
-        )
-    except CwmsToolsError:
-        return RawThresholds(listing_failed=True)
+        listing = levels.list_levels(office, location=location, parameter=parameter)
+        rows = levels.applicable_revisions(listing, at=at)
+    except CwmsToolsError as exc:
+        return RawThresholds(listing_failed=True, listing_temporary=exc.envelope.temporary)
 
     candidates: list[dict[str, Any]] = []
-    outcomes: list[LevelOutcome] = []
+    # In-force rows with no level id never reach `rows`; report them, don't drop them.
+    outcomes: list[LevelOutcome] = [
+        LevelOutcome(_UNIDENTIFIED, REASON_MALFORMED)
+        for _ in range(levels.unidentified_applicable_rows(listing, at=at))
+    ]
     for row in rows:
         level_id = levels.level_id_of(row)
         specified = row.get("specified-level-id") or row.get("specifiedLevelId")
         if not isinstance(level_id, str) or not isinstance(specified, str):
+            # Applicable but unidentifiable: still an unresolved threshold, not a skip.
+            outcomes.append(
+                LevelOutcome(str(level_id or specified or _UNIDENTIFIED), REASON_MALFORMED)
+            )
             continue
         revision = _coerce_dt(row.get("level-date") or row.get("levelDate")) or at
         try:
             level_value = levels.fetch_level_value(
                 level_id, office=office, effective_date=revision, at=at, unit=unit
             )
-        except CwmsToolsError:
-            outcomes.append(LevelOutcome(level_id, ok=False))
+        except CwmsToolsError as exc:
+            outcomes.append(
+                LevelOutcome(level_id, REASON_FETCH_FAILED, temporary=exc.envelope.temporary)
+            )
             continue
         value = level_value.get("value")
         if not isinstance(value, (int, float)):
-            outcomes.append(LevelOutcome(level_id, ok=False))
+            outcomes.append(LevelOutcome(level_id, REASON_NO_NUMERIC_VALUE))
             continue
-        outcomes.append(LevelOutcome(level_id, ok=True))
+        outcomes.append(LevelOutcome(level_id))
         candidates.append(
             {
                 "specified_level_id": specified,
@@ -803,7 +889,10 @@ def _resolve_thresholds(
     unit: str,
     at: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Resolve (unshared, synchronous) and classify; evaluated at `at` (default now)."""
+    """Resolve (unshared, synchronous) and classify; evaluated at `at` (default now).
+
+    Partial resolution yields class `unknown` (see `_classify_raw`).
+    """
     raw = _resolve_raw(
         office=office,
         location=location,
@@ -811,7 +900,7 @@ def _resolve_thresholds(
         unit=unit,
         at=at or datetime.now(tz=UTC),
     )
-    status_class, annotated = levels.classify(observation, list(raw.candidates))
+    annotated, status_class, *_rest = _classify_raw(raw, observation)
     return annotated, status_class
 
 

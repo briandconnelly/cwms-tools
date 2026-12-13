@@ -79,7 +79,9 @@ def list_levels(
         )
     payload = data.json if hasattr(data, "json") else data
     rows = _level_entries(payload)
-    if rows is None:
+    # A non-record element is an upstream anomaly like a missing collection: refuse the
+    # whole listing before it is cached (or reaches `level_id_of`).
+    if rows is None or not all(isinstance(r, dict) for r in rows):
         raise empty_collection_error(
             endpoint="/levels", operation="levels listing", field="office_id", value=office
         )
@@ -320,6 +322,26 @@ def classify(
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+
+
+def unidentified_applicable_rows(rows: list[dict[str, Any]], *, at: datetime) -> int:
+    """Rows with no level id that are otherwise in force at `at` (#221).
+
+    `applicable_revisions` cannot key these, so it drops them; the caller reports
+    them as unresolved instead of letting a valid sibling vouch for the listing.
+    """
+    n = 0
+    for row in rows:
+        if level_id_of(row) is not None:
+            continue
+        level_date = _coerce_dt(row.get("level-date") or row.get("levelDate"))
+        if level_date is None or level_date > at:
+            continue
+        exp = _coerce_dt(row.get("expiration-date") or row.get("expirationDate"))
+        if exp is not None and exp <= at:
+            continue
+        n += 1
+    return n
 
 
 def level_id_of(row: dict[str, Any]) -> str | None:
