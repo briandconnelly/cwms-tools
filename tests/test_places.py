@@ -2627,6 +2627,7 @@ def test_search_places_failed_office_catalog_is_not_an_empty_vocabulary(monkeypa
     # read successfully, so nothing is suggested.
     out = places.search_places("Carters", office="SAM", parameter="Stro")
     assert "parameter_suggestions" not in out
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (internal_error: RuntimeError)"]
 
 
 def test_search_places_vocabulary_from_successful_offices_only(monkeypatch):
@@ -2639,6 +2640,7 @@ def test_search_places_vocabulary_from_successful_offices_only(monkeypatch):
     out = places.search_places("Carters", office="SAM", parameter="elev2")
     assert sorted(set(calls)) == ["SAM", "SWT"]
     assert out["parameter_suggestions"] == ["Elev"]
+    assert out["partial_reasons"] == ["SWT: sibling_lookup_failed (internal_error: RuntimeError)"]
 
 
 def test_search_places_empty_successful_catalog_still_counts(monkeypatch):
@@ -2745,3 +2747,66 @@ def test_search_places_failed_office_matched_rows_do_not_leak_codes(monkeypatch)
     _office_catalog(monkeypatch, {"SAM": [rows[0]], "SWT": RuntimeError("CDA down")})
     out = places.search_places("Lake", office="SAM", parameter="Stro")
     assert "Stor" not in (out.get("parameter_suggestions") or [])
+
+
+# --- #224: a failed whole-office fallback read is partial, never silent -------
+
+
+def _upstream_err() -> CwmsToolsError:
+    return CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "CDA down", temporary=True)
+
+
+def test_fallback_failure_with_parameter_is_partial_and_not_counted(monkeypatch):
+    """A barren parent whose sibling lookup failed is unresolved, not a confirmed non-match."""
+    _gather_returning(monkeypatch, [[_row("Carters", co_located=["Carters-D1"])]])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("Carters", office="SAM", parameter="Temp-Water")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["nearby_non_matching_count"] == 0
+    assert "parameter_suggestions" not in out
+
+
+def test_fallback_failure_without_parameter_is_partial(monkeypatch):
+    """The data_at discovery path (no parameter) must also surface the failure."""
+    _gather_returning(monkeypatch, [[_row("Carters", co_located=["Carters-D1"])]])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("Carters", office="SAM")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["results"][0]["data_at"] == []
+
+
+def test_fallback_unexpected_error_is_sanitized(monkeypatch):
+    _gather_returning(monkeypatch, [[_row("Carters")]])
+    _office_catalog(monkeypatch, {"SAM": RuntimeError("secret /tmp/path boom")})
+    out = places.search_places("Carters", office="SAM", parameter="Temp-Water")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (internal_error: RuntimeError)"]
+    assert "secret" not in repr(out)
+
+
+def test_fallback_empty_success_is_not_partial(monkeypatch):
+    _gather_returning(monkeypatch, [[_row("Carters")]])
+    _office_catalog(monkeypatch, {"SAM": []})
+    out = places.search_places("Carters", office="SAM", parameter="Temp-Water")
+    assert "partial" not in out
+    assert out["nearby_non_matching_count"] == 1
+
+
+def test_fallback_failure_reported_once_per_office(monkeypatch):
+    rows = [_row("A"), _row("B"), _row("C")]
+    _gather_returning(monkeypatch, [rows])
+    calls = _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("x", office="SAM", parameter="Temp-Water")
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert calls == ["SAM"], "a failed read is memoized, not retried per row"
+
+
+def test_fallback_failure_only_in_failed_office_is_counted_for_others(monkeypatch):
+    rows = [_row("A"), _row("B", office_id="SWT")]
+    _gather_returning(monkeypatch, [rows])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err(), "SWT": []})
+    out = places.search_places("x", office="SAM", parameter="Temp-Water")
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["nearby_non_matching_count"] == 1

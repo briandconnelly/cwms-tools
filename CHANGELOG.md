@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `cwms_search_places` no longer hides a failed whole-office sibling lookup (#224). The
+  failure is reported once per office in `partial_reasons` as
+  `<office>: sibling_lookup_failed (<code>)` (unexpected errors as
+  `internal_error: <ExcType>`, never the message text) with `partial: true`, on both the
+  `parameter` path and the `data_at` discovery path. Rows whose lookup was unresolved are
+  no longer counted in `nearby_non_matching_count`.
+
 ### Changed
 
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51

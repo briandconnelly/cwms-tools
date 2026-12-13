@@ -201,11 +201,17 @@ def search_places(
     partial_reasons.extend(gather_reasons)
     partial_reasons.extend(_enrichment_reasons(gathered))
     observed: dict[str, set[str]] = {}
+    sibling_failures: dict[str, str] = {}
     enriched, filtered_out = _apply_parameter_filter(
         gathered,
         parameter,
         use_cache=use_cache,
         observed=observed,
+        failed=sibling_failures,
+    )
+    partial_reasons.extend(
+        f"{office_id}: sibling_lookup_failed ({cause})"
+        for office_id, cause in sibling_failures.items()
     )
     enriched.sort(key=lambda r: (-r["parameter_count"], r["office_id"], r["name"]))
     total_count = len(enriched)
@@ -793,12 +799,29 @@ def _parameter_suggestions(
     return publishers.similar_parameters(parameter, vocabulary, expand_base=True) or None
 
 
+def _read_office_rows(
+    office_id: str, *, use_cache: bool
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Whole-office enriched read; `(rows, None)` or `([], cause)` on failure (#224).
+
+    `cause` is the ErrorCode value for an expected error, or
+    `internal_error: <ExcType>` for an unexpected one (no message text).
+    """
+    try:
+        return catalog.enrich_locations(office_id, use_cache=use_cache), None
+    except CwmsToolsError as err:
+        return [], err.envelope.code.value
+    except Exception as exc:  # unexpected: stay visible, never leak its text
+        return [], f"internal_error: {type(exc).__name__}"
+
+
 def _apply_parameter_filter(
     enriched: list[dict[str, Any]],
     parameter: str | None,
     *,
     use_cache: bool,
     observed: dict[str, set[str]] | None = None,
+    failed: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Compute `data_at` per row and apply the optional parameter filter.
 
@@ -806,7 +829,10 @@ def _apply_parameter_filter(
     parameter filter is set. `observed`, when given, is filled with the
     parameter codes of each office whose whole catalog was read successfully
     (a failed read is absent, not empty) — the vocabulary behind
-    `parameter_suggestions` (#97), at no extra catalog cost.
+    `parameter_suggestions` (#97), at no extra catalog cost. `failed`, when
+    given, is filled with `office -> cause` for each whole-office read that
+    failed (#224): rows whose sibling lookup was unresolved are neither
+    promoted nor counted as confirmed non-matches in `dropped_count`.
 
     When `parameter` is set, also pulls in *co-located siblings publishing
     the parameter* from the broader (unfiltered) office catalog, even
@@ -822,18 +848,17 @@ def _apply_parameter_filter(
     for r in enriched:
         by_office.setdefault(r["office_id"], {})[r["name"]] = r
     broader_by_office: dict[str, dict[str, dict[str, Any]]] = {}
+    failed_offices: dict[str, str] = failed if failed is not None else {}
 
     def broader(office_id: str) -> dict[str, dict[str, Any]]:
         cached = broader_by_office.get(office_id)
         if cached is not None:
             return cached
-        try:
-            rows = catalog.enrich_locations(office_id, use_cache=use_cache)
-        except Exception:
-            rows = []
-        else:
-            if observed is not None:
-                observed[office_id] = {p for r in rows for p in r.get("parameters") or []}
+        rows, cause = _read_office_rows(office_id, use_cache=use_cache)
+        if cause is not None:
+            failed_offices[office_id] = cause
+        elif observed is not None:
+            observed[office_id] = {p for r in rows for p in r.get("parameters") or []}
         index = {r["name"]: r for r in rows}
         broader_by_office[office_id] = index
         return index
@@ -878,7 +903,7 @@ def _apply_parameter_filter(
             # as an explicit discovery hint alongside the promoted siblings.
             row["data_at"] = sorted(promoted_here)
             kept.append(row)
-        else:
+        elif row["office_id"] not in failed_offices:
             dropped += 1
 
     _append_unique_promotions(kept, enriched, promoted_rows)
