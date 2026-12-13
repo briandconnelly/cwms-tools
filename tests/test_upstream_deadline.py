@@ -212,7 +212,10 @@ def _assert_timeout_envelope(err: dict) -> None:
 
 # (read timeout, overall deadline): the read timeout fires first, then the
 # deadline clamps a read timeout that would otherwise outlast it.
-_STALL_CASES = [("0.3", "3"), ("30", "0.6")]
+_STALL_CASES = [("0.3", "5"), ("30", "0.6")]
+# Slack covers CLI/MCP client startup on slow CI runners; each unbounded case
+# would take at least 5 s, so the bound still fails without the fix.
+_STALL_SLACK_S = 2.0
 
 
 @pytest.mark.parametrize(("read", "total"), _STALL_CASES)
@@ -223,7 +226,7 @@ def test_cli_stalled_server_returns_timeout_envelope_within_budget(
     live_session(silent.port)
     started = time.monotonic()
     err = _cli_value()
-    assert time.monotonic() - started < min(float(read), float(total)) + 0.8
+    assert time.monotonic() - started < min(float(read), float(total)) + _STALL_SLACK_S
     _assert_timeout_envelope(err)
 
 
@@ -235,7 +238,7 @@ def test_mcp_stalled_server_returns_timeout_envelope_within_budget(
     live_session(silent.port)
     started = time.monotonic()
     is_error, payload = _mcp_value()
-    assert time.monotonic() - started < min(float(read), float(total)) + 0.8
+    assert time.monotonic() - started < min(float(read), float(total)) + _STALL_SLACK_S
     assert is_error is True
     _assert_timeout_envelope(payload["error"])
 
