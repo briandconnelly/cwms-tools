@@ -1,9 +1,10 @@
 """Bounded-executor concurrency primitive.
 
 Single `ThreadPoolExecutor` owned by this module — every blocking call into
-`cwms-python` flows through `run_sync` (async) or `_EXECUTOR.submit(...).result()`
-(sync), so the per-host concurrency ceiling is `CWMS_TOOLS_WORKERS` regardless of
-how many concurrent MCP tool calls arrive.
+`cwms-python` flows through `run_sync` (async) or `submit(...).result()`
+(sync), so the per-host concurrency ceiling is `CWMS_TOOLS_WORKERS` (ignored under
+`--isolated`) regardless of how many concurrent MCP tool calls arrive. The pool and
+its size are resolved lazily on first use, after CLI flags are parsed.
 
 Crucially: **do not** use `asyncio.to_thread(...)` from MCP handlers. That
 dispatches onto the event loop's default unbounded thread pool, bypassing this
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import TYPE_CHECKING, TypeVar
@@ -26,7 +28,14 @@ _DEFAULT_WORKERS = 8
 T = TypeVar("T")
 
 
-def _resolve_max_workers() -> int:
+def max_workers() -> int:
+    """Worker ceiling: `CWMS_TOOLS_WORKERS`, or the default when unset/invalid.
+
+    Resolved on each call (not at import) so CLI flags parsed after import take
+    effect. Under `--isolated` (`_CWMS_TOOLS_ISOLATED=1`) the env var is ignored.
+    """
+    if os.environ.get("_CWMS_TOOLS_ISOLATED") == "1":
+        return _DEFAULT_WORKERS
     raw = os.environ.get("CWMS_TOOLS_WORKERS")
     if raw is None:
         return _DEFAULT_WORKERS
@@ -37,27 +46,36 @@ def _resolve_max_workers() -> int:
     return max(1, n)
 
 
-MAX_WORKERS: int = _resolve_max_workers()
-_EXECUTOR: ThreadPoolExecutor = ThreadPoolExecutor(
-    max_workers=MAX_WORKERS,
-    thread_name_prefix="cwms-tools",
-)
+_lock = threading.Lock()
+_state: dict[str, ThreadPoolExecutor | None] = {"executor": None}
 
 
 def fanout_budget() -> int:
-    """Uncached offices to fetch per cold-cache fan-out call: `ceil(MAX_WORKERS / 2)`, min 1.
+    """Uncached offices to fetch per cold-cache fan-out call: `ceil(max_workers() / 2)`, min 1.
 
     Single source of truth for the fan-out cap shared by `search_places` and
     `publishers_for_parameter`, so one call never expands to the full ~68-office
     surface and tuning the ratio moves both surfaces together (rather than the
     two drifting — the duplication this replaced).
     """
-    return max(1, math.ceil(MAX_WORKERS / 2))
+    return max(1, math.ceil(max_workers() / 2))
 
 
 def get_executor() -> ThreadPoolExecutor:
-    """Return the module-owned bounded executor. Test seams can monkeypatch this."""
-    return _EXECUTOR
+    """Return the module-owned bounded executor, creating it on first use.
+
+    Creation is lock-protected, so concurrent first callers share one pool. The
+    size is fixed at creation. Test seams can monkeypatch this.
+    """
+    with _lock:
+        executor = _state["executor"]
+        if executor is None:
+            executor = ThreadPoolExecutor(
+                max_workers=max_workers(),
+                thread_name_prefix="cwms-tools",
+            )
+            _state["executor"] = executor
+        return executor
 
 
 def submit(fn: Callable[..., T], /, *args: object, **kwargs: object) -> Future[T]:
@@ -65,13 +83,13 @@ def submit(fn: Callable[..., T], /, *args: object, **kwargs: object) -> Future[T
 
     Use from sync (CLI) callers that want concurrent fan-out without async overhead.
     """
-    return _EXECUTOR.submit(fn, *args, **kwargs)
+    return get_executor().submit(fn, *args, **kwargs)
 
 
 async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> T:
     """Run a blocking callable on the bounded executor and `await` the result.
 
-    Equivalent to `await loop.run_in_executor(_EXECUTOR, fn, *args)` but accepts kwargs
+    Equivalent to `await loop.run_in_executor(get_executor(), fn, *args)` but accepts kwargs
     via `functools.partial` so call sites can stay readable.
 
     Use from `async def` MCP tool handlers — never `asyncio.to_thread`.
@@ -79,19 +97,27 @@ async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> 
     loop = asyncio.get_running_loop()
     if kwargs:
         bound = partial(fn, *args, **kwargs)
-        return await loop.run_in_executor(_EXECUTOR, bound)
-    return await loop.run_in_executor(_EXECUTOR, fn, *args)
+        return await loop.run_in_executor(get_executor(), bound)
+    return await loop.run_in_executor(get_executor(), fn, *args)
 
 
 def shutdown(*, wait: bool = True) -> None:
-    """Shut down the executor. Called from server / CLI lifecycle hooks."""
-    _EXECUTOR.shutdown(wait=wait)
+    """Shut down the executor if one was created. Called from lifecycle hooks.
+
+    Never instantiates a pool just to close it. A later `get_executor()` makes a
+    fresh one.
+    """
+    with _lock:
+        executor = _state["executor"]
+        _state["executor"] = None
+    if executor is not None:
+        executor.shutdown(wait=wait)
 
 
 __all__ = [
-    "MAX_WORKERS",
     "fanout_budget",
     "get_executor",
+    "max_workers",
     "run_sync",
     "shutdown",
     "submit",

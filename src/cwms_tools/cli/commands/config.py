@@ -9,7 +9,7 @@ import typer
 from cwms_tools.cli.commands.env import READ_VARS, SECRET_VARS
 from cwms_tools.cli.render import emit, emit_error
 from cwms_tools.core.cache import resolve_cache_dir
-from cwms_tools.core.concurrency import MAX_WORKERS
+from cwms_tools.core.concurrency import max_workers
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.session import resolve_session_config
 
@@ -61,7 +61,7 @@ def show(
     payload = {
         "api_root": cfg.api_root,
         "cache_dir": str(resolve_cache_dir()),
-        "workers": MAX_WORKERS,
+        "workers": max_workers(),
         "user_agent": cfg.user_agent,
         "operator_email": cfg.operator_email,
         "env_inputs_read": list(READ_VARS),

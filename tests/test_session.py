@@ -35,9 +35,9 @@ def test_resolve_session_config_normalizes_api_root(
 def test_pool_connections_scales_with_workers() -> None:
     cfg = session.resolve_session_config()
     # Plan rule: max(2 * workers, 16)
-    from cwms_tools.core.concurrency import MAX_WORKERS
+    from cwms_tools.core.concurrency import max_workers
 
-    assert cfg.pool_connections == max(2 * MAX_WORKERS, 16)
+    assert cfg.pool_connections == max(2 * max_workers(), 16)
 
 
 def test_configure_session_sets_user_agent_header(

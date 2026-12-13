@@ -797,7 +797,7 @@ def test_search_places_caps_uncached_office_fanout_by_budget(
     """When the caller passes more uncached offices than the per-call
     budget allows, the overflow lands in `offices_skipped_for_budget`
     with a repair hint embedded in the response (via the agent's next
-    call). Budget mirrors publishers_index — small ceil(MAX_WORKERS/2)."""
+    call). Budget mirrors publishers_index — small ceil(max_workers()/2)."""
     monkeypatch.setattr(places, "_fanout_budget", lambda: 1)
     # Two uncached offices, budget of 1 → only one runs.
     locs = {"locations": []}

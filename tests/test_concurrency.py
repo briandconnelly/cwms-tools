@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import math
+import threading
 import time
+from typing import Any
+
+import pytest
 
 from cwms_tools.core import concurrency, places, publishers_index
 
 
 def test_max_workers_defaults_to_8() -> None:
-    # Module-level constant resolved at import; env override happens at import too.
-    assert concurrency.MAX_WORKERS >= 1
+    assert concurrency.max_workers() >= 1
 
 
 def test_fanout_budget_is_the_single_shared_cap() -> None:
     """The cold-cache fan-out cap has ONE home (`concurrency.fanout_budget`);
     `search_places` and `publishers_for_parameter` both delegate to it so they
     can never drift (post-0.5.0 review)."""
-    expected = max(1, math.ceil(concurrency.MAX_WORKERS / 2))
+    expected = max(1, math.ceil(concurrency.max_workers() / 2))
     assert concurrency.fanout_budget() == expected
     assert places._fanout_budget() == expected
     assert publishers_index._budget() == expected
@@ -53,4 +56,75 @@ def test_run_sync_threads_kwargs() -> None:
 
 
 def test_executor_is_singleton() -> None:
-    assert concurrency.get_executor() is concurrency._EXECUTOR
+    assert concurrency.get_executor() is concurrency.get_executor()
+
+
+@pytest.fixture
+def fresh_executor():
+    concurrency.shutdown()
+    yield
+    concurrency.shutdown()
+
+
+def test_max_workers_reads_env_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_WORKERS", "3")
+    assert concurrency.max_workers() == 3
+    monkeypatch.setenv("CWMS_TOOLS_WORKERS", "junk")
+    assert concurrency.max_workers() == 8
+    monkeypatch.setenv("CWMS_TOOLS_WORKERS", "0")
+    assert concurrency.max_workers() == 1
+
+
+def test_max_workers_ignores_env_when_isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_WORKERS", "3")
+    monkeypatch.setenv("_CWMS_TOOLS_ISOLATED", "1")
+    assert concurrency.max_workers() == 8
+
+
+def test_shutdown_before_init_creates_no_executor(
+    fresh_executor: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[int] = []
+    real = concurrency.ThreadPoolExecutor
+    monkeypatch.setattr(
+        concurrency,
+        "ThreadPoolExecutor",
+        lambda *a, **k: created.append(1) or real(*a, **k),
+    )
+    concurrency.shutdown()
+    assert created == []
+    assert concurrency._state["executor"] is None
+
+
+def test_concurrent_first_access_creates_one_executor(
+    fresh_executor: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[int] = []
+    real = concurrency.ThreadPoolExecutor
+
+    def slow_factory(**k: Any):
+        created.append(1)
+        time.sleep(0.05)
+        return real(**k)
+
+    monkeypatch.setattr(concurrency, "ThreadPoolExecutor", slow_factory)
+    barrier = threading.Barrier(8)
+    results: list[object] = []
+
+    def worker() -> None:
+        barrier.wait()
+        results.append(concurrency.get_executor())
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(created) == 1
+    assert len({id(r) for r in results}) == 1
+
+
+def test_get_executor_recreates_after_shutdown(fresh_executor: None) -> None:
+    first = concurrency.get_executor()
+    concurrency.shutdown()
+    assert concurrency.get_executor() is not first

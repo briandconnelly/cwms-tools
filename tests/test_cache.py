@@ -115,6 +115,7 @@ def test_set_cache_replaces_and_clears_singleton(tmp_path: Path) -> None:
 
 
 def test_isolated_cache_fixture_yields_unique_dir(isolated_cache: Cache, tmp_path: Path) -> None:
+    isolated_cache.set("k", 1, ttl=60)  # L2 opens lazily on first write
     assert isolated_cache.directory.is_dir()
     assert str(tmp_path) in str(isolated_cache.directory)
     # And the env override does not leak across tests:
@@ -189,3 +190,39 @@ def test_get_returns_none_on_cold_and_expired_miss(tmp_path: Path) -> None:
         assert cache.get("k") is None
     finally:
         cache.close()
+
+
+@pytest.mark.parametrize("flag", ["_CWMS_TOOLS_NO_CACHE", "_CWMS_TOOLS_ISOLATED"])
+def test_bypass_performs_no_disk_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    if flag == "_CWMS_TOOLS_ISOLATED":
+        monkeypatch.setenv(flag, "1")
+    target = tmp_path / "never"
+    cache = Cache(directory=target)
+    cache.set("k", 1, ttl=60)
+    assert cache.get("k") is None
+    cache.delete("k")
+    cache.clear()
+    cache.close()
+    assert not target.exists()
+
+
+def test_bypass_leaves_existing_empty_dir_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    cache = Cache(directory=tmp_path)
+    cache.set("k", 1, ttl=60)
+    cache.close()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_resolve_cache_dir_ignores_override_when_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_CACHE_DIR", str(tmp_path / "custom"))
+    assert resolve_cache_dir() == (tmp_path / "custom").resolve()
+    monkeypatch.setenv("_CWMS_TOOLS_ISOLATED", "1")
+    assert resolve_cache_dir() != (tmp_path / "custom").resolve()

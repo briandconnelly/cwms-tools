@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `--isolated` now ignores `CWMS_TOOLS_WORKERS` and `CWMS_TOOLS_CACHE_DIR` as
+  documented (worker count is resolved lazily, after flags are parsed). `--isolated`
+  and `--no-cache` also no longer create the cache directory or write cache
+  entries (#239).
 - A blank optional bundle setting no longer reaches the API as a literal
   placeholder. Claude Desktop passes an unset `operator_email` through as
   `${user_config.operator_email}`, which was sent as the `From:` header. A blank

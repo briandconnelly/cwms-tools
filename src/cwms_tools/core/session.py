@@ -4,7 +4,7 @@ Wraps `cwms.api.init_session` with our own defaults:
 
 - descriptive `User-Agent` and optional `From:` header so USACE operators can
   attribute traffic;
-- right-sized connection pool (`max(2 * MAX_WORKERS, 16)`) so we don't advertise
+- right-sized connection pool (`max(2 * max_workers(), 16)`) so we don't advertise
   more concurrency than `core/concurrency.py` will actually use;
 - normalized API root (env override + trailing slash).
 
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 import cwms
 
-from cwms_tools.core.concurrency import MAX_WORKERS
+from cwms_tools.core.concurrency import max_workers
 
 if TYPE_CHECKING:
     from requests import Session
@@ -95,7 +95,7 @@ def resolve_session_config() -> SessionConfig:
             user_agent=f"cwms-tools/{_cwms_tools_version()} (+{DEFAULT_REPO_URL}) "
             f"cwms-python/{_cwms_python_version()}",
             operator_email=None,
-            pool_connections=max(2 * MAX_WORKERS, 16),
+            pool_connections=max(2 * max_workers(), 16),
         )
     api_root = _setting("CWMS_TOOLS_API_ROOT") or DEFAULT_API_ROOT
     if not api_root.endswith("/"):
@@ -104,7 +104,7 @@ def resolve_session_config() -> SessionConfig:
         api_root=api_root,
         user_agent=build_user_agent(),
         operator_email=_setting("CWMS_TOOLS_OPERATOR_EMAIL"),
-        pool_connections=max(2 * MAX_WORKERS, 16),
+        pool_connections=max(2 * max_workers(), 16),
     )
 
 
