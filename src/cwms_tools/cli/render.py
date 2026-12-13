@@ -11,7 +11,8 @@ import json
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, Any, NoReturn
+from functools import wraps
+from typing import TYPE_CHECKING, Any, NoReturn, ParamSpec, TypeVar
 
 import typer
 
@@ -22,12 +23,13 @@ from cwms_tools.core.errors import (
     RepairHint,
     exit_code_for,
     surface_field_name,
+    unexpected_wrapper_error,
 )
 from cwms_tools.core.offices import ghost_office_repair, nw_rollup_target
 from cwms_tools.core.rounding import round_floats
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from pydantic import BaseModel
 
@@ -127,6 +129,27 @@ def emit_error(error: CwmsToolsError) -> NoReturn:
     payload = {"ok": False, "error": error.envelope.model_dump(mode="json")}
     typer.echo(json.dumps(payload, default=str), err=True)
     raise typer.Exit(code=exit_code_for(error.envelope.code))
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def command_error_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Report unexpected command failures in the existing CLI error envelope."""
+
+    @wraps(fn)
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return fn(*args, **kwargs)
+        except (typer.Exit, typer.Abort, typer.BadParameter, BrokenPipeError):
+            raise
+        except CwmsToolsError as err:
+            emit_error(err)
+        except Exception:
+            emit_error(unexpected_wrapper_error())
+
+    return wrapped
 
 
 def rewrite_error_field(error: CwmsToolsError, *, when: str, to: str) -> CwmsToolsError:

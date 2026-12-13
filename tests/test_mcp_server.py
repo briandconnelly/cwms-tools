@@ -98,7 +98,7 @@ def test_capabilities_include_per_tool_error_codes(server) -> None:
     assert set(per_tool) == set(payload["tools"])
     # Spot-check a few accurate mappings.
     assert "usage_error" in per_tool["cwms_browse_region"]  # partial bbox
-    assert per_tool["cwms_get_overview_section"] == ["not_found", "usage_error"]
+    assert per_tool["cwms_get_overview_section"] == ["not_found", "usage_error", "wrapper_bug"]
     assert "invalid_field" in per_tool["cwms_get_history"]  # bad begin/end
     # Per-tool codes are a subset of the global enum.
     global_codes = set(payload["error_codes"])
@@ -539,7 +539,7 @@ def test_list_offices_tool_omits_absent_fields_on_fallback_records(
 def test_capabilities_advertise_list_offices_tool(server) -> None:
     payload = _read_json(server, "cwms://capabilities")
     assert "cwms_list_offices" in payload["tools"]
-    assert payload["tool_error_codes"]["cwms_list_offices"] == []
+    assert payload["tool_error_codes"]["cwms_list_offices"] == ["wrapper_bug"]
     assert payload["tool_latency"]["cwms_list_offices"] == "cached"
 
 

@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from cwms_tools.cli.render import emit_error, emit_model, localize_repair
+from cwms_tools.cli.render import command_error_boundary, emit_error, emit_model, localize_repair
 from cwms_tools.core import offices, publishers_index, shaping
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.models import Detail, PublishersForParameterResponse
@@ -22,6 +22,7 @@ app = typer.Typer(
 
 
 @app.command("for-parameter")
+@command_error_boundary
 def for_parameter(
     parameter: Annotated[
         str,

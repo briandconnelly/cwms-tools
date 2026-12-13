@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI data commands and MCP tools now report unexpected internal failures as
+  structured `wrapper_bug` errors without including exception details. A failed
+  item in `value get` does not prevent the remaining items from running.
 - `--isolated` now ignores `CWMS_TOOLS_WORKERS` and `CWMS_TOOLS_CACHE_DIR` as
   documented (worker count is resolved lazily, after flags are parsed). `--isolated`
   and `--no-cache` also no longer create the cache directory or write cache

@@ -1,0 +1,54 @@
+"""Unexpected internal errors should follow the public error contract."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastmcp import Client
+from typer.testing import CliRunner
+
+from cwms_tools.cli.app import app
+from cwms_tools.cli.exit_codes import WRAPPER_BUG
+from cwms_tools.core import values
+from cwms_tools.mcp.server import build_server
+
+_PRIVATE_DETAIL = "synthetic producer detail"
+
+
+def _producer_crash(*_args, **_kwargs):
+    raise RuntimeError(_PRIVATE_DETAIL)
+
+
+def test_value_cli_producer_exception_is_an_item_error(monkeypatch) -> None:
+    monkeypatch.setattr(values, "get_value", _producer_crash)
+    result = CliRunner().invoke(app, ["value", "get", "SWT/TEST/Elev"])
+    assert result.exit_code == WRAPPER_BUG
+    assert result.stderr == ""
+    item = json.loads(result.stdout)["results"][0]
+    assert item["ok"] is False
+    assert item["error"]["code"] == "wrapper_bug"
+    assert _PRIVATE_DETAIL not in result.stdout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed_payload", [False, True])
+async def test_value_mcp_producer_or_validation_exception_is_structured(
+    monkeypatch, malformed_payload
+) -> None:
+    producer = (
+        (lambda *a, **k: {"value": _PRIVATE_DETAIL}) if malformed_payload else _producer_crash
+    )
+    monkeypatch.setattr(values, "get_value", producer)
+    async with Client(build_server()) as client:
+        result = await client.call_tool(
+            "cwms_get_value",
+            {"office": "SWT", "name": "TEST", "parameter": "Elev"},
+            raise_on_error=False,
+        )
+    assert result.is_error is True
+    assert result.structured_content is not None
+    envelope = result.structured_content["result"]
+    assert envelope["ok"] is False
+    assert envelope["error"]["code"] == "wrapper_bug"
+    assert _PRIVATE_DETAIL not in json.dumps(envelope)

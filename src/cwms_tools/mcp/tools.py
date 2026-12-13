@@ -33,6 +33,7 @@ from cwms_tools.core.errors import (
     ErrorEnvelope,
     resolve_repair_intent,
     surface_field_name,
+    unexpected_wrapper_error,
 )
 from cwms_tools.core.geo import BBox, first_missing_bbox_field
 from cwms_tools.core.models import (
@@ -170,7 +171,12 @@ def iserror_aware(fn):
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        result = await fn(*args, **kwargs)
+        try:
+            result = await fn(*args, **kwargs)
+        except CwmsToolsError as err:
+            result = error_ref(err)
+        except Exception:
+            result = error_ref(unexpected_wrapper_error())
         if isinstance(result, ErrorRef):
             return _error_tool_result(result)
         return result

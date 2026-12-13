@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import typer
 
-from cwms_tools.cli.render import emit_model
+from cwms_tools.cli.render import command_error_boundary, emit_model
 from cwms_tools.core.models import OfficesResponse
 from cwms_tools.mcp.resources import offices_payload
 
@@ -26,6 +26,7 @@ app = typer.Typer(
 
 
 @app.callback(invoke_without_command=True)
+@command_error_boundary
 def offices() -> None:
     """Emit the USACE office directory plus NW regional-rollup guidance and `region_hints`."""
     emit_model(OfficesResponse, offices_payload())
