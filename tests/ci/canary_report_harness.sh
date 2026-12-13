@@ -9,6 +9,7 @@ cat > "$W/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 # state: $S/issues.json (array), $S/comments.json (object number -> array)
 S=$STUB_STATE; echo "gh $*" >> "$S/calls.log"
+[ "$1 $2" = "issue ${STUB_FAIL:-none}" ] && { echo "HTTP 502" >&2; exit 1; }
 [ "$1 $2" = "issue list" ] && { cat "$S/issues.json"; exit 0; }
 if [ "$1 $2" = "issue view" ]; then
   jq -c --arg n "$3" '{comments: (.[$n] // [])}' "$S/comments.json"; exit 0; fi
@@ -62,6 +63,17 @@ check "cancelled/skipped touch nothing" 0 "$(grep -c '^gh issue' "$W/calls.log" 
 check "result success (no issue) exit 0" 0 "$(run success)"; check "success w/o issue posts nothing" 0 "$(($(count comment)+$(count create)))"
 check "result failure exit 0" 0 "$(run failure)"; check "failure creates" 1 "$(count create)"
 check "unknown result exits 1" 1 "$(run weird)"
-# 6. body hygiene: created body has no upstream-body text, links run.
+# 5b. a failed fetch must fail the job, never be read as "nothing to report".
+reset; run failure >/dev/null; run success >/dev/null   # issue now "recovered"
+: > "$W/calls.log"
+check "view 502 on failure: exit non-zero" 1 "$(STUB_FAIL=view run failure | sed 's/^[1-9]$/1/')"
+check "view 502 on failure: nothing posted" 0 "$(count comment)"
+check "view 502 on success: exit non-zero" 1 "$(STUB_FAIL=view run success | sed 's/^[1-9]$/1/')"
+reset
+check "list 502 on failure: exit non-zero" 1 "$(STUB_FAIL=list run failure | sed 's/^[1-9]$/1/')"
+check "list 502 on failure: no duplicate created" 0 "$(count create)"
+check "list 502 on success: exit non-zero" 1 "$(STUB_FAIL=list run success | sed 's/^[1-9]$/1/')"
+# 6. body hygiene: created body links the run.
+reset; run failure >/dev/null
 grep -q 'example/run/1' <<<"$(jq -r '.[0].body' "$W/issues.json")" && echo "PASS body links run" || { echo "FAIL body links run"; fails=$((fails+1)); }
 exit $((fails > 0))

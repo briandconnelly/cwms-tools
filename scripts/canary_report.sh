@@ -32,21 +32,27 @@ find_issue() {
       | sort_by(.number) | first | .number // empty'
 }
 
-last_state() { # prints failing|recovered for issue $1
-  local state
-  state=$(gh issue view "$1" --json comments |
-    jq -r --arg f "$FAILING" --arg r "$RECOVERED" --arg re "$BOT_RE" '
+# Sets the global `state` (failing|recovered) for issue $1. Called as a plain
+# statement, never inside `if`/`&&`/`$(...)`, so a failed fetch trips `set -e`
+# (and pipefail) and fails the job instead of reading as "nothing to report".
+state=
+load_state() {
+  local comments
+  comments=$(gh issue view "$1" --json comments)
+  state=$(jq -r --arg f "$FAILING" --arg r "$RECOVERED" --arg re "$BOT_RE" '
       [.comments[] | select(.author.login // "" | test($re))
        | if (.body | contains($r)) then "recovered"
          elif (.body | contains($f)) then "failing" else empty end]
-      | last // "failing"')
-  printf '%s' "$state"
+      | last // "failing"' <<<"$comments")
 }
 
 case "$CANARY_RESULT" in
   success)
     existing=$(find_issue)
-    if [ -n "$existing" ] && [ "$(last_state "$existing")" = "failing" ]; then
+    if [ -n "$existing" ]; then
+      load_state "$existing"
+    fi
+    if [ -n "$existing" ] && [ "$state" = "failing" ]; then
       gh issue comment "$existing" --body "Recovered: the live canary passed. Run: $RUN_URL. Close this issue if the failure is resolved.
 $RECOVERED"
     fi
@@ -59,7 +65,10 @@ $RECOVERED"
 The run log has the failing test output; upstream response bodies are intentionally not copied here. A later green run comments on this issue once; closing it is left to the maintainer.
 $MARKER
 $FAILING"
-    elif [ "$(last_state "$existing")" = "recovered" ]; then
+    else
+      load_state "$existing"
+    fi
+    if [ -n "$existing" ] && [ "$state" = "recovered" ]; then
       gh issue comment "$existing" --body "Failing again. Run: $RUN_URL
 $FAILING"
     fi
