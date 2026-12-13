@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Make the two-tier cache safe under concurrent use (#225). The in-process L1 is now
+  locked (no `KeyError` when a key is evicted between lookup and recency bump, and an
+  expiry can no longer discard a concurrent replacement); writes commit L2 then L1 under
+  a per-key stripe lock so tiers never disagree about which write won; an L2 read can no
+  longer refill L1 over a newer `set`, `delete` or `clear`; and `get_cache`/`set_cache`
+  are synchronized so concurrent first callers share one instance.
+
 ### Changed
 
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51

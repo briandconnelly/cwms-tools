@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+import diskcache
 import pytest
 
 from cwms_tools.core.cache import (
+    _LRU,
     CACHE_SCHEMA_VERSION,
     NAMESPACE_TTLS,
     Cache,
@@ -283,3 +289,192 @@ def test_resolve_cache_dir_ignores_override_when_isolated(
     assert resolve_cache_dir() == (tmp_path / "custom").resolve()
     monkeypatch.setenv("_CWMS_TOOLS_ISOLATED", "1")
     assert resolve_cache_dir() != (tmp_path / "custom").resolve()
+
+
+# --- concurrency: deterministic interleavings (issue #225) -----------------------
+
+
+class _HookedDict(OrderedDict):  # type: ignore[type-arg]
+    """OrderedDict that runs a one-shot hook right after `get` returns its entry."""
+
+    hook: Callable[[], None] | None = None
+
+    def get(self, key, default=None):  # type: ignore[no-untyped-def]
+        entry = super().get(key, default)
+        hook, self.hook = self.hook, None
+        if hook is not None:
+            hook()
+        return entry
+
+
+def _run_blocked(fn: Callable[[], object]) -> threading.Thread:
+    """Start `fn` in a thread and give it a moment; it may block on a lock."""
+    t = threading.Thread(target=fn, daemon=True)
+    t.start()
+    t.join(timeout=0.3)
+    return t
+
+
+def test_lru_eviction_between_lookup_and_move_to_end() -> None:
+    lru = _LRU()
+    lru.set("k", "v", expire_time=None)
+    data = _HookedDict(lru._data)
+    lru._data = data
+    threads: list[threading.Thread] = []
+    data.hook = lambda: threads.append(_run_blocked(lambda: lru.delete("k")))
+    assert lru.get("k") == "v"  # old code: KeyError from move_to_end
+    for t in threads:
+        t.join(timeout=5)
+    assert lru.get("k") is None
+
+
+def test_lru_expiry_does_not_discard_concurrent_replacement() -> None:
+    now = [100.0]
+    lru: _LRU
+    threads: list[threading.Thread] = []
+    fired = [False]
+
+    def clock() -> float:
+        if not fired[0]:
+            fired[0] = True
+            threads.append(
+                _run_blocked(lambda: lru.set("k", "fresh", expire_time=None)),
+            )
+        return now[0]
+
+    lru = _LRU(clock=clock)
+    lru._data["k"] = ("stale", 50.0)  # already expired
+    assert lru.get("k") is None
+    for t in threads:
+        t.join(timeout=5)
+    assert lru.get("k") == "fresh"  # old code: replacement popped by the expiry
+
+
+class _HookedL2:
+    """Proxy for diskcache.Cache with pre-op hooks for forcing interleavings."""
+
+    def __init__(self, inner: diskcache.Cache) -> None:
+        self._inner = inner
+        self.after_get: Callable[[], None] | None = None
+        self.before_set: Callable[[], None] | None = None
+
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        result = self._inner.get(*args, **kwargs)
+        hook, self.after_get = self.after_get, None
+        if hook is not None:
+            hook()
+        return result
+
+    def set(self, *args: Any, **kwargs: Any) -> Any:
+        hook, self.before_set = self.before_set, None
+        if hook is not None:
+            hook()
+        return self._inner.set(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _hooked(tmp_path: Path) -> tuple[Cache, _HookedL2]:
+    cache = Cache(directory=tmp_path / "c")
+    hooked = _HookedL2(cache._l2)
+    cache._l2_store = hooked  # ty: ignore[invalid-assignment]
+    return cache, hooked
+
+
+def test_stale_l2_refill_does_not_resurrect_after_set(tmp_path: Path) -> None:
+    cache, l2 = _hooked(tmp_path)
+    l2._inner.set("k", "old", expire=60)
+    l2.after_get = lambda: cache.set("k", "new", ttl=60)
+    cache.get("k")  # read old from L2, then a set lands before the L1 refill
+    assert cache.get("k") == "new"
+    assert cache._l1.get("k") == "new"
+
+
+def test_stale_l2_refill_does_not_resurrect_after_delete(tmp_path: Path) -> None:
+    cache, l2 = _hooked(tmp_path)
+    l2._inner.set("k", "old", expire=60)
+    l2.after_get = lambda: cache.delete("k")
+    cache.get("k")
+    assert cache._l1.get("k") is None
+    assert cache.get("k") is None
+
+
+def test_stale_l2_refill_does_not_survive_clear(tmp_path: Path) -> None:
+    cache, l2 = _hooked(tmp_path)
+    l2._inner.set("k", "old", expire=60)
+    l2.after_get = cache.clear
+    cache.get("k")
+    assert cache._l1.get("k") is None
+    assert cache.get("k") is None
+
+
+def test_concurrent_sets_commit_both_tiers_in_one_order(tmp_path: Path) -> None:
+    cache, l2 = _hooked(tmp_path)
+    threads: list[threading.Thread] = []
+    # While set(A) is between tiers, set(B) is attempted on another thread.
+    l2.before_set = lambda: threads.append(
+        _run_blocked(lambda: cache.set("k", "B", ttl=60)),
+    )
+    cache.set("k", "A", ttl=60)
+    for t in threads:
+        t.join(timeout=5)
+    assert cache._l1.get("k") == l2._inner.get("k")  # old code: L1=B, L2=A
+
+
+def test_unrelated_key_not_blocked_by_slow_write(tmp_path: Path) -> None:
+    cache, l2 = _hooked(tmp_path)
+    done = threading.Event()
+
+    def other() -> None:
+        # Pick a key that hashes to a different stripe than "slow".
+        key = next(
+            k for k in map(str, range(1000)) if cache._stripe(k) is not cache._stripe("slow")
+        )
+        cache.set(key, 1, ttl=60)
+        done.set()
+
+    def slow_write() -> None:
+        threading.Thread(target=other, daemon=True).start()
+        done.wait(5)
+
+    l2.before_set = slow_write
+    cache.set("slow", 0, ttl=60)
+    assert done.is_set()
+
+
+def test_concurrent_first_get_cache_creates_one_instance(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import cwms_tools.core.cache as mod
+
+    set_cache(None)
+    created: list[object] = []
+    gate = threading.Event()
+
+    class _SlowCache(mod.Cache):
+        def __init__(self) -> None:
+            created.append(self)
+            gate.wait(0.3)  # widen the window for a second thread to enter
+            super().__init__(directory=tmp_path / "s")
+
+    monkeypatch.setattr(mod, "Cache", _SlowCache)
+    results: list[Cache] = []
+    threads = [threading.Thread(target=lambda: results.append(mod.get_cache())) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert len(created) == 1
+    assert len({id(r) for r in results}) == 1
+    set_cache(None)
+
+
+def test_set_cache_during_get_cache_is_consistent(tmp_path: Path) -> None:
+    import cwms_tools.core.cache as mod
+
+    set_cache(None)
+    replacement = Cache(directory=tmp_path / "r")
+    set_cache(replacement)
+    assert mod.get_cache() is replacement
+    set_cache(None)

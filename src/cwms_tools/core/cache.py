@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
@@ -92,11 +93,16 @@ def build_cache_key(
 
 
 class _LRU:
-    """Tiny in-process LRU used as the L1 tier.
+    """Tiny thread-safe in-process LRU used as the L1 tier.
 
     Each entry carries an absolute expiry on the same wall clock diskcache uses
     (`None` = never expires), so a long-running process honors namespace TTLs
     without waiting for a restart or an LRU eviction.
+
+    Every operation holds one short in-memory lock (never held across I/O), so
+    lookup + recency bump + expiry removal are atomic. `generation` increments on
+    every mutation (set/delete/clear); `set_if_generation` lets a reader commit a
+    refill only if nothing was written since it started reading the slower tier.
     """
 
     def __init__(
@@ -107,36 +113,87 @@ class _LRU:
     ) -> None:
         self._max = max_entries
         self._clock = clock
+        self._lock = threading.Lock()
+        self._generation = 0
         self._data: OrderedDict[str, tuple[Any, float | None]] = OrderedDict()
 
-    def get(self, key: str) -> Any | None:
-        entry = self._data.get(key)
-        if entry is None:
-            return None
-        value, expire_time = entry
-        # Same boundary as diskcache: an entry is live only while expire_time > now.
-        if expire_time is not None and expire_time <= self._clock():
-            self._data.pop(key, None)
-            return None
-        self._data.move_to_end(key)
-        return value
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
 
-    def set(self, key: str, value: Any, *, expire_time: float | None) -> None:
+    def get(self, key: str) -> Any | None:
+        with self._lock:
+            entry = self._data.get(key)
+            if entry is None:
+                return None
+            value, expire_time = entry
+            # Same boundary as diskcache: an entry is live only while expire_time > now.
+            if expire_time is not None and expire_time <= self._clock():
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def _set_locked(self, key: str, value: Any, expire_time: float | None) -> None:
+        self._generation += 1
         if key in self._data:
             self._data.move_to_end(key)
         self._data[key] = (value, expire_time)
         while len(self._data) > self._max:
             self._data.popitem(last=False)
 
+    def set(self, key: str, value: Any, *, expire_time: float | None) -> None:
+        with self._lock:
+            self._set_locked(key, value, expire_time)
+
+    def set_if_generation(
+        self, key: str, value: Any, *, expire_time: float | None, generation: int
+    ) -> bool:
+        """Insert only if no mutation happened since `generation` was read."""
+        with self._lock:
+            if self._generation != generation:
+                return False
+            self._set_locked(key, value, expire_time)
+            return True
+
     def delete(self, key: str) -> None:
-        self._data.pop(key, None)
+        with self._lock:
+            self._generation += 1
+            self._data.pop(key, None)
 
     def clear(self) -> None:
-        self._data.clear()
+        with self._lock:
+            self._generation += 1
+            self._data.clear()
+
+
+_N_STRIPES: Final[int] = 64
 
 
 class Cache:
-    """Two-tier cache façade. Pass-through `use_cache=False` honored at call sites."""
+    """Two-tier cache facade. Pass-through `use_cache=False` honored at call sites.
+
+    Coherence guarantee (safe for concurrent use from many threads):
+
+    * L1 operations are individually atomic (see `_LRU`).
+    * Writers (`set`, `delete`, `clear`) commit L2 first, then L1, while holding a
+      per-key stripe lock (`clear` holds every stripe). Concurrent writes to the
+      same key therefore commit to both tiers in the same order, so the tiers never
+      disagree about which write won. Writes to keys in different stripes do not
+      block each other, and readers never take a stripe lock.
+    * A `get` that misses L1 snapshots the L1 generation, reads L2 with no lock
+      held, and refills L1 only if the generation is unchanged. Any `set`,
+      `delete` or `clear` that lands in between bumps the generation, so a stale
+      L2 read can never be written back over, or resurrected after, a newer
+      write, delete or clear. The cost is a skipped refill (the next `get`
+      refills), never a wrong value.
+    * A `get` concurrent with a write may return the old or new value (both are
+      linearizable outcomes); it never returns a value that was superseded
+      *before* the `get` began.
+
+    Single-threaded behaviour is unchanged.
+    """
 
     def __init__(
         self,
@@ -148,6 +205,7 @@ class Cache:
         self._explicit_dir = directory
         self._dir_resolved: Path | None = None
         self._l2_lock = threading.Lock()
+        self._stripes = tuple(threading.Lock() for _ in range(_N_STRIPES))
         # `clock` must read the wall clock diskcache stamps expiries with; it is
         # injectable so tests can expire L1 entries without sleeping.
         self._clock = clock
@@ -155,6 +213,9 @@ class Cache:
         # L2 opens lazily so a bypassed run (`--no-cache`/`--isolated`) never
         # creates the directory or touches disk.
         self._l2_store: diskcache.Cache | None = None
+
+    def _stripe(self, key: str) -> threading.Lock:
+        return self._stripes[zlib.crc32(key.encode("utf-8")) % _N_STRIPES]
 
     @staticmethod
     def _bypassed() -> bool:
@@ -187,35 +248,44 @@ class Cache:
         hit = self._l1.get(key)
         if hit is not None:
             return hit
-        # Refill L1 with L2's absolute expiry, not a fresh TTL.
+        generation = self._l1.generation
+        # Refill L1 with L2's absolute expiry, not a fresh TTL, and only if no
+        # write/delete/clear landed while L2 was being read.
         value, expire_time = self._l2.get(key, default=None, expire_time=True)
         if value is not None:
-            self._l1.set(key, value, expire_time=expire_time)
+            self._l1.set_if_generation(key, value, expire_time=expire_time, generation=generation)
         return value
 
     def set(self, key: str, value: Any, *, ttl: int | None) -> None:
         if self._bypassed():
             return
         expire_time = None if ttl is None else self._clock() + ttl
-        self._l1.set(key, value, expire_time=expire_time)
-        self._l2.set(key, value, expire=ttl)
+        with self._stripe(key):
+            self._l2.set(key, value, expire=ttl)
+            self._l1.set(key, value, expire_time=expire_time)
 
     def delete(self, key: str) -> None:
         if self._bypassed():
             return
-        self._l1.delete(key)
-        if self._l2_store is None and not self._dir.exists():
-            return
-        with suppress(KeyError):
-            self._l2.delete(key)
+        with self._stripe(key):
+            if self._l2_store is not None or self._dir.exists():
+                with suppress(KeyError):
+                    self._l2.delete(key)
+            self._l1.delete(key)
 
     def clear(self) -> None:
         if self._bypassed():
             return
-        self._l1.clear()
-        if self._l2_store is None and not self._dir.exists():
-            return
-        self._l2.clear()
+        # Acquire every stripe in index order (deadlock-free) to quiesce writers.
+        for lock in self._stripes:
+            lock.acquire()
+        try:
+            if self._l2_store is not None or self._dir.exists():
+                self._l2.clear()
+            self._l1.clear()
+        finally:
+            for lock in reversed(self._stripes):
+                lock.release()
 
     def close(self) -> None:
         with self._l2_lock:
@@ -229,25 +299,29 @@ class Cache:
 
 # Module-level singleton state. Wrapped in a dict to keep the `global` keyword
 # out of the helper functions (PLW0603) — the dict reference is constant; only
-# its contents change.
+# its contents change. `_state_lock` serializes init and replacement so
+# concurrent first callers share one instance and a replaced cache is closed once.
 _state: dict[str, Cache | None] = {"current": None}
+_state_lock = threading.Lock()
 
 
 def get_cache() -> Cache:
     """Module-level cache singleton. Tests can replace via `set_cache`."""
-    if _state["current"] is None:
-        _state["current"] = Cache()
-    cache = _state["current"]
-    assert cache is not None  # for ty / mypy narrowing
-    return cache
+    with _state_lock:
+        cache = _state["current"]
+        if cache is None:
+            cache = Cache()
+            _state["current"] = cache
+        return cache
 
 
 def set_cache(cache: Cache | None) -> None:
     """Test seam: substitute a cache (e.g. tmp_path-rooted) or clear the singleton."""
-    current = _state["current"]
-    if current is not None and cache is not current:
-        current.close()
-    _state["current"] = cache
+    with _state_lock:
+        current = _state["current"]
+        if current is not None and cache is not current:
+            current.close()
+        _state["current"] = cache
 
 
 __all__ = [
