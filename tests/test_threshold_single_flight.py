@@ -392,16 +392,20 @@ def test_a_thread_start_failure_signals_joiners_and_clears_the_entry(upstream, m
     out: list[Any] = []
 
     def joiner() -> None:
+        give_up = time.monotonic() + 5  # bounded: fail, don't hang, if no entry appears
         while values.pending_lookups() == 0:  # wait for the starter's entry
+            if time.monotonic() > give_up:
+                return
             time.sleep(0.005)
         started = time.monotonic()
         out.append((_call(timeout=10.0), time.monotonic() - started))
 
-    t = threading.Thread(target=joiner)
+    t = threading.Thread(target=joiner, daemon=True)
     t.start()
     with pytest.raises(RuntimeError, match="can't start"):
         _call(timeout=10.0)
     t.join(10)
+    assert out, "joiner never saw the flight entry"
     ((result, elapsed),) = out
     assert result == ([], "unknown", "unavailable")
     assert elapsed < SLACK_S  # signalled, not left to wait out its 10 s
