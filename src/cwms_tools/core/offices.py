@@ -17,6 +17,7 @@ pattern from `core/publishers_index.py` so we never expand to the full
 
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import suppress
 from typing import Any
@@ -25,6 +26,7 @@ from urllib.parse import urljoin
 import requests
 from cwms import api as cwms_api
 
+from cwms_tools.core import deadline
 from cwms_tools.core.cache import Cache, build_cache_key, get_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
 from cwms_tools.core.session import current_config
@@ -233,26 +235,75 @@ _DIRECTORY_TIMEOUT_S: tuple[float, float] = (3.05, 10.0)
 #: own catalog call reports the outage.
 _DIRECTORY_RETRY_SECONDS: float = 60.0
 _directory_fallback: dict[str, float] = {}  # api_root -> monotonic time the fallback completed
+#: Longest a follower waits on a leader's in-flight directory fetch: the leader's own
+#: connect + read bound. Also capped by the follower's remaining call deadline.
+_FOLLOWER_WAIT_S: float = sum(_DIRECTORY_TIMEOUT_S)
+
+
+class _Flight:
+    """One in-flight directory fetch for an API root (#227).
+
+    The leader publishes `result` and sets `done`; followers block on `done`.
+    """
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: tuple[list[str], bool] = (
+            [],
+            True,
+        )  # degraded unless the leader says otherwise
+        self._followers = 0
+        self._cond = threading.Condition()
+
+    def add_follower(self) -> None:
+        with self._cond:
+            self._followers += 1
+            self._cond.notify_all()
+
+    def wait_for_followers(self, count: int, timeout: float) -> bool:
+        """Test hook: block until `count` followers have joined this flight."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self._followers >= count, timeout)
+
+
+#: Guards `_flights` and `_directory_fallback`: flight creation, completion and the
+#: cooldown write are one protocol, so they share one lock (held only for dict ops,
+#: never across a fetch). Independent API roots have independent flights.
+_flights_lock = threading.Lock()
+_flights: dict[str, _Flight] = {}
 
 
 def _reset_directory_state() -> None:
-    """Test hook: clear the validation cooldown."""
-    _directory_fallback.clear()
+    """Test hook: clear the validation cooldown and any registered flights."""
+    with _flights_lock:
+        _directory_fallback.clear()
+        _flights.clear()
+
+
+def _in_cooldown(api_root: str) -> bool:
+    since = _directory_fallback.get(api_root)
+    return since is not None and time.monotonic() - since < _DIRECTORY_RETRY_SECONDS
 
 
 _preflight_session: requests.Session | None = None
+_preflight_lock = threading.Lock()
 
 
 def _preflight_session_for(source: requests.Session) -> requests.Session:
-    """A plain, non-retrying session carrying cwms-python's default headers (auth)."""
+    """A plain, non-retrying session carrying cwms-python's default headers (auth).
+
+    Initialization and the header refresh are serialized: the session is shared
+    by every concurrent directory fetch (#227).
+    """
     global _preflight_session  # noqa: PLW0603
-    if _preflight_session is None:
-        sess = requests.Session()
-        # One attempt, but still deadline-aware and with a bounded body read (#220).
-        mount_bounded(sess, pool_size=4, max_attempts=1)
-        _preflight_session = sess
-    _preflight_session.headers.update(source.headers)
-    return _preflight_session
+    with _preflight_lock:
+        if _preflight_session is None:
+            sess = requests.Session()
+            # One attempt, but still deadline-aware and with a bounded body read (#220).
+            mount_bounded(sess, pool_size=4, max_attempts=1)
+            _preflight_session = sess
+        _preflight_session.headers.update(source.headers)
+        return _preflight_session
 
 
 def _fetch_directory_bounded() -> list[dict[str, Any]]:
@@ -270,37 +321,84 @@ def _fetch_directory_bounded() -> list[dict[str, Any]]:
         return _parse_office_records(resp.json())
 
 
+def _cached_ids(api_root: str) -> tuple[Cache | None, str | None, list[str] | None]:
+    """`(cache, key, ids)`; `ids` is None on a miss or any cache failure."""
+    try:
+        cache = get_cache()
+        key = build_cache_key("offices", "records", api_root=api_root)
+        hit = cache.get(key)
+    except Exception:
+        return None, None, None
+    if isinstance(hit, list) and hit:
+        return cache, key, [r["name"] for r in hit]
+    return cache, key, None
+
+
+def _follower_wait_seconds() -> float:
+    left = deadline.remaining()
+    return _FOLLOWER_WAIT_S if left is None else max(0.0, min(_FOLLOWER_WAIT_S, left))
+
+
+def _lead_fetch(api_root: str, flight: _Flight) -> None:
+    """Run the one fetch for `api_root` and release the flight on every exit path.
+
+    Only this leader writes the cooldown, timed from the failed completion.
+    """
+    try:
+        cache, key, ids = _cached_ids(api_root)  # a flight may have landed since our miss
+        if ids is not None:
+            flight.result = (ids, False)
+            return
+        try:
+            records = _fetch_directory_bounded()
+        except Exception:
+            records = []
+        if not records:
+            with _flights_lock:
+                _directory_fallback[api_root] = time.monotonic()  # after the lookup completed
+            return  # flight.result stays degraded
+        records.sort(key=lambda r: r["name"])
+        if cache is not None and key is not None:
+            with suppress(Exception):
+                cache.set(key, records, ttl=cache.ttl_for("offices"))
+        flight.result = ([r["name"] for r in records], False)
+    finally:
+        with _flights_lock:
+            if _flights.get(api_root) is flight:
+                del _flights[api_root]
+        flight.done.set()
+
+
+def _lookup_directory(api_root: str) -> tuple[list[str], bool]:
+    _, _, ids = _cached_ids(api_root)
+    if ids is not None:
+        return ids, False
+    with _flights_lock:
+        flight = _flights.get(api_root)
+        if flight is not None:
+            flight.add_follower()
+            leader = False
+        else:
+            flight = _flights[api_root] = _Flight()
+            leader = True
+    if leader:
+        _lead_fetch(api_root, flight)
+    elif not flight.done.wait(_follower_wait_seconds()):
+        return [], True  # timed out: degraded, and never writes the cooldown
+    return flight.result
+
+
 def directory_for_validation() -> tuple[list[str], bool]:
     """`(office_ids, used_fallback)` for `require_known_office`.
 
     Cached directory first (the same cache key `list_offices` writes, so a
     `cwms://offices` read or a prior validation serves both); else one bounded
-    fetch. Any cache or network failure is `([], True)`: this never raises on
-    those (a preflight must not turn an outage into an error).
+    fetch, single-flight per API root (#227): concurrent cold misses share one
+    leader's fetch, followers wait a bounded time (also capped by their own
+    deadline) and otherwise degrade. Any cache or network failure is `([], True)`:
+    this never raises on those (a preflight must not turn an outage into an error).
     """
-    cfg = current_config()
-    cache: Cache | None = None
-    key: str | None = None
-    hit: Any = None
-    try:
-        cache = get_cache()
-        key = build_cache_key("offices", "records", api_root=cfg.api_root)
-        hit = cache.get(key)
-    except Exception:
-        cache, key, hit = None, None, None
-    if isinstance(hit, list) and hit:
-        return [r["name"] for r in hit], False
-    try:
-        records = _fetch_directory_bounded()
-    except Exception:
-        return [], True
-    if not records:
-        return [], True
-    records.sort(key=lambda r: r["name"])
-    if cache is not None and key is not None:
-        with suppress(Exception):
-            cache.set(key, records, ttl=cache.ttl_for("offices"))
-    return [r["name"] for r in records], False
+    return _lookup_directory(current_config().api_root)
 
 
 def require_known_office(office: str) -> str:
@@ -321,14 +419,13 @@ def require_known_office(office: str) -> str:
     if upper in NW_STUBS:
         raise ghost_office_error(upper)
     api_root = current_config().api_root
-    since = _directory_fallback.get(api_root)
-    if since is not None and time.monotonic() - since < _DIRECTORY_RETRY_SECONDS:
+    if _in_cooldown(api_root):
         return upper
     ids, used_fallback = directory_for_validation()
     if used_fallback:
-        _directory_fallback[api_root] = time.monotonic()  # after the lookup completed
-        return upper
-    _directory_fallback.pop(api_root, None)
+        return upper  # the flight leader owns the cooldown write (#227)
+    with _flights_lock:
+        _directory_fallback.pop(api_root, None)
     if office in ids:
         return office
     canonical = {o.casefold(): o for o in ids}.get(office.casefold())
