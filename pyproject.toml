@@ -62,6 +62,7 @@ dev = [
     "ty>=0.0.1a1",
     "prek>=0.2",
     "jsonschema>=4.26.0",
+    "pytest-xdist>=3.9.0",
 ]
 
 [build-system]
