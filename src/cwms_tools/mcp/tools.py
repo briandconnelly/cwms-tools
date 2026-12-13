@@ -26,7 +26,15 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
 
-from cwms_tools.core import concurrency, offices, places, publishers_index, shaping, values
+from cwms_tools.core import (
+    concurrency,
+    deadline,
+    offices,
+    places,
+    publishers_index,
+    shaping,
+    values,
+)
 from cwms_tools.core.errors import (
     CwmsToolsError,
     ErrorCode,
@@ -753,7 +761,8 @@ async def _safe(
     tool whose argument is `offices`).
     """
     try:
-        return await concurrency.run_sync(fn, *args, **kwargs)
+        with deadline.scope():
+            return await concurrency.run_sync(fn, *args, **kwargs)
     except CwmsToolsError as err:
         details = err.envelope.details
         if _field_names and details is not None and details.field in _field_names:

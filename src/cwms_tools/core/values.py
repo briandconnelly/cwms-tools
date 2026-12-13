@@ -7,12 +7,13 @@ resolves in one tool call rather than four.
 
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from cwms_tools.core import catalog, depth, levels, offices, publishers, timeseries
+from cwms_tools.core import catalog, deadline, depth, levels, offices, publishers, timeseries
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.models import Rollup
 
@@ -636,6 +637,9 @@ def _resolve_thresholds_with_timeout(
     `level_lookup_status` is one of: `computed`, `timed_out`,
     `unavailable` (lookup completed but found no thresholds).
     """
+    left = deadline.remaining()
+    if left is not None and left <= 0:
+        return [], "unknown", "timed_out"  # budget already spent: don't start the lookup
     box: dict[str, Any] = {"result": None, "error": None}
     done = threading.Event()
 
@@ -654,12 +658,19 @@ def _resolve_thresholds_with_timeout(
         finally:
             done.set()
 
+    # Carry the caller's per-call deadline into the daemon thread (#220); bounding
+    # the number of such threads is tracked separately (#238).
     thread = threading.Thread(
-        target=_target,
+        target=contextvars.copy_context().run,
+        args=(_target,),
         name=f"cwms-tools-thresholds-{office}/{location}/{parameter}",
         daemon=True,
     )
     thread.start()
+    # Never wait past the overall per-call deadline (#220).
+    left = deadline.remaining()
+    if left is not None:
+        timeout = min(timeout, max(left, 0.0))
     if not done.wait(timeout):
         return [], "unknown", "timed_out"
     if box["error"] is not None or box["result"] is None:

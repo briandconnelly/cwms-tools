@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Upstream requests are now bounded (#220, transport part): default connect (5 s) and
+  read (30 s) timeouts, a retry policy owned by cwms-tools (up to 3 retries on
+  429/502/503/504 and connection errors, capped backoff, `Retry-After` honored
+  but never slept past the budget), and a 60 s per-tool-call deadline that also
+  bounds slow-drip bodies and executor queue time. Exhaustion returns a
+  temporary `upstream_error` with `retry_after_ms`. Override with
+  `CWMS_TOOLS_CONNECT_TIMEOUT`, `CWMS_TOOLS_READ_TIMEOUT` and `CWMS_TOOLS_DEADLINE`
+  (ignored under `--isolated`; shown by `config show --resolved`). A 5xx
+  `upstream_error` now carries `retry_after_ms` when the server sent `Retry-After`.
+  A watchdog also cuts off slowly trickled status/header/chunk lines at the deadline. `Retry-After` values are capped at one day when parsed. The `with_status` threshold
+  wait honors the overall deadline; bounding its threads is tracked in #238.
+
 - `--isolated` now ignores `CWMS_TOOLS_WORKERS` and `CWMS_TOOLS_CACHE_DIR` as
   documented (worker count is resolved lazily, after flags are parsed). `--isolated`
   and `--no-cache` also no longer create the cache directory or write cache

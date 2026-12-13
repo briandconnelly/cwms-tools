@@ -14,12 +14,16 @@ ceiling and producing the oversubscription pattern described in the plan.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import math
 import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from functools import partial
 from typing import TYPE_CHECKING, TypeVar
+
+from cwms_tools.core import deadline
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,12 +85,48 @@ def get_executor() -> ThreadPoolExecutor:
         return executor
 
 
+def _in_context(ctx: contextvars.Context, call: Callable[[], T]) -> T:
+    """Run `call` in the caller's copied context (carries the per-call deadline, #220).
+
+    Executors don't propagate `contextvars`, and a task can sit in the queue past its
+    budget, so check the deadline before starting.
+    """
+
+    def checked() -> T:
+        deadline.check()
+        return call()
+
+    return ctx.run(checked)
+
+
+def _context_runner(call: Callable[[], T]) -> Callable[[], T]:
+    ctx = contextvars.copy_context()
+
+    def run() -> T:
+        return _in_context(ctx, call)
+
+    return run
+
+
+#: Slack past the deadline for the worker's own (richer) timeout envelope to win the
+#: race against the queue-wait bound below.
+_GRACE_S = 0.25
+
+
+def _wait_budget() -> float | None:
+    """Seconds a caller may wait on the executor (queue + run), or None for no budget."""
+    deadline.check()
+    left = deadline.remaining()
+    return None if left is None else left + _GRACE_S
+
+
 def submit(fn: Callable[..., T], /, *args: object, **kwargs: object) -> Future[T]:
     """Submit a sync callable to the bounded executor; returns a `concurrent.futures.Future`.
 
     Use from sync (CLI) callers that want concurrent fan-out without async overhead.
     """
-    return get_executor().submit(fn, *args, **kwargs)
+    call = partial(fn, *args, **kwargs)
+    return get_executor().submit(_context_runner(call))
 
 
 async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> T:
@@ -95,13 +135,32 @@ async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> 
     Equivalent to `await loop.run_in_executor(get_executor(), fn, *args)` but accepts kwargs
     via `functools.partial` so call sites can stay readable.
 
+    The wait (queue time included) is bounded by the per-call deadline: on expiry a
+    still-queued callable is cancelled and never runs, and the caller gets the
+    deadline `upstream_error`. A callable already running cannot be interrupted, but
+    its own requests are deadline-bounded.
+
     Use from `async def` MCP tool handlers — never `asyncio.to_thread`.
     """
     loop = asyncio.get_running_loop()
-    if kwargs:
-        bound = partial(fn, *args, **kwargs)
-        return await loop.run_in_executor(get_executor(), bound)
-    return await loop.run_in_executor(get_executor(), fn, *args)
+    budget = _wait_budget()
+    call = partial(fn, *args, **kwargs)
+    pending = loop.run_in_executor(get_executor(), _context_runner(call))
+    try:
+        return await asyncio.wait_for(pending, timeout=budget)
+    except TimeoutError:
+        raise deadline.exceeded_error() from None
+
+
+def run_bounded(fn: Callable[..., T], /, *args: object, **kwargs: object) -> T:
+    """Sync twin of `run_sync`: `submit(...).result()` bounded by the per-call deadline."""
+    budget = _wait_budget()
+    future = submit(fn, *args, **kwargs)
+    try:
+        return future.result(timeout=budget)
+    except FuturesTimeoutError:
+        future.cancel()
+        raise deadline.exceeded_error() from None
 
 
 def _reset_for_tests() -> None:
@@ -131,6 +190,7 @@ __all__ = [
     "fanout_budget",
     "get_executor",
     "max_workers",
+    "run_bounded",
     "run_sync",
     "shutdown",
     "submit",
