@@ -104,7 +104,9 @@ def search(
                 "(e.g. Temp-Water, Elev, Flow-In). When set, non-publishing "
                 "rows are dropped — except barren parents whose `data_at` "
                 "siblings publish it. `nearby_non_matching_count` reflects "
-                "what was filtered out. If every match is dropped and no "
+                "the confirmed non-matches filtered out; rows whose sibling "
+                "lookup failed (`sibling_lookup_failed` in `partial_reasons`) "
+                "can be absent from both results and the count. If every match is dropped and no "
                 "office catalog read publishes the code, the response may add "
                 "`parameter_suggestions` (similar published codes)."
             ),
@@ -176,7 +178,11 @@ def search(
     earlier hops' results, and pass `--office` explicitly to widen (codes
     and region hints: `cwms-tools offices`). Offices that failed with a
     temporary upstream error are listed in `partial_reasons` as
-    `temporary_errors_not_retried` for the caller to retry explicitly.
+    `temporary_errors_not_retried` for the caller to retry explicitly. A
+    `<office>: sibling_lookup_failed (<code>)` reason means the office was
+    searched but its whole-office sibling lookup failed: `data_at` and
+    `--parameter` sibling discovery are incomplete there, and unresolved rows
+    may be missing from results and from `nearby_non_matching_count`.
     """
     if limit < 0:
         emit_error(

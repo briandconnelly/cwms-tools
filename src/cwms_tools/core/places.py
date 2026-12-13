@@ -144,6 +144,14 @@ def search_places(
     response adds `parameter_suggestions`: similar published codes, advisory
     only (#97). It changes neither `repair_hint`, `scope_note` nor `partial`:
     the code may still be published in an office a later hop searches.
+    `nearby_non_matching_count` counts confirmed non-matches only (#224): when
+    the whole-office read used for sibling discovery fails, that office is
+    reported once as `"<office>: sibling_lookup_failed (<code>)"` in
+    `partial_reasons` (`<code>` is the ErrorCode value, or
+    `internal_error: <ExcType>` for an unexpected error, never its message) with
+    `partial: true`, on the `parameter` path and the no-parameter `data_at`
+    path alike; rows left unresolved there can be absent from both `results`
+    and the count.
 
     `limit` caps the number of results returned (default 50). Broad
     searches can return hundreds of rows on a big office; the cap
@@ -377,8 +385,11 @@ _SCOPE_NOTE: dict[str, str] = {
     "reason": "searched_offices_only",
     "message": (
         "No match with data was returned for this query (and `parameter`, when "
-        "set) from this call's `offices_searched`; an office named in "
-        "`partial_reasons` failed and was not actually searched. Other CWMS "
+        "set) from this call's `offices_searched`. An office whose `partial_reasons` "
+        "entry reports a failed search was not actually searched; a "
+        "`sibling_lookup_failed` entry means the office was searched but its "
+        "co-located siblings could not be checked, so data may sit beside a "
+        "returned record. Other CWMS "
         "offices were not searched, so this does not show the place is absent "
         "from CWMS; keep results from earlier `repair_hint` hops. To widen, pass "
         "`office` explicitly: valid codes and region hints are at "

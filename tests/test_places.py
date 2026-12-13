@@ -1596,7 +1596,7 @@ def test_search_places_temporary_error_on_the_final_hop_is_reported_not_hinted(
     # read as a confirmed miss there; it defers to `partial_reasons`.
     assert payload["offices_searched"] == ["NWDM", "SWT"]
     note = payload["scope_note"]["message"]
-    assert "was returned" in note and "`partial_reasons` failed" in note
+    assert "was returned" in note and "reports a failed search was not actually searched" in note
 
 
 def test_search_places_single_resolved_office_error_does_not_swallow_a_continuation(
@@ -2765,6 +2765,10 @@ def test_fallback_failure_with_parameter_is_partial_and_not_counted(monkeypatch)
     assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
     assert out["nearby_non_matching_count"] == 0
     assert "parameter_suggestions" not in out
+    assert (
+        "sibling_lookup_failed` entry means the office was searched"
+        in (out["scope_note"]["message"])
+    )
 
 
 def test_fallback_failure_without_parameter_is_partial(monkeypatch):
@@ -2775,6 +2779,10 @@ def test_fallback_failure_without_parameter_is_partial(monkeypatch):
     assert out["partial"] is True
     assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
     assert out["results"][0]["data_at"] == []
+    assert (
+        "sibling_lookup_failed` entry means the office was searched"
+        in (out["scope_note"]["message"])
+    )
 
 
 def test_fallback_unexpected_error_is_sanitized(monkeypatch):

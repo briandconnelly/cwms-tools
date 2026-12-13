@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<office>: sibling_lookup_failed (<code>)` (unexpected errors as
   `internal_error: <ExcType>`, never the message text) with `partial: true`, on both the
   `parameter` path and the `data_at` discovery path. Rows whose lookup was unresolved are
-  no longer counted in `nearby_non_matching_count`.
+  no longer counted in `nearby_non_matching_count`. The `scope_note`, CLI/MCP parameter
+  help, and `nearby_non_matching_count` description now say this (the capability
+  fingerprint may change if it hashes tool descriptions).
 
 ### Changed
 

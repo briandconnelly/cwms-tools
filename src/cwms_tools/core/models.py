@@ -296,7 +296,12 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
     parameter: str | None = None
     nearby_non_matching_count: int | None = Field(
         default=None,
-        description="Rows dropped for not publishing `parameter`, when set. Omitted otherwise.",
+        description=(
+            "Confirmed non-matches dropped for not publishing `parameter`, when set; "
+            "omitted otherwise. Rows left unresolved by a failed sibling lookup "
+            "(`sibling_lookup_failed` in `partial_reasons`) can be absent from both "
+            "`results` and this count."
+        ),
     )
     parameter_suggestions: list[str] | None = Field(
         default=None,
