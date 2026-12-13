@@ -85,9 +85,10 @@ def location_catalog_cached(office_id: str, *, like: str | None = None) -> bool:
     """True iff `get_locations_catalog(office_id, like=)` is a cache hit.
 
     Like `ts_catalog_cached`, the single place that knows the key shape, so
-    probes (`places`, `offices`) cannot drift from the producer.
+    probes (`places`, `offices`) cannot drift from the producer. Answers without
+    deserializing the cached catalog (#234).
     """
-    return get_cache().get(_location_catalog_key(office_id, like)) is not None
+    return get_cache().contains(_location_catalog_key(office_id, like))
 
 
 def _ts_catalog_key(office_id: str, *, like: str | None, include_extents: bool) -> str:
@@ -110,7 +111,7 @@ def ts_catalog_cached(
     (`publishers_index`) drifted from it once (#164).
     """
     key = _ts_catalog_key(office_id, like=like, include_extents=include_extents)
-    return get_cache().get(key) is not None
+    return get_cache().contains(key)
 
 
 def get_timeseries_catalog(

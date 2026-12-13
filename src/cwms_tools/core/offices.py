@@ -478,7 +478,7 @@ def cached_offices_for_locations() -> list[str]:
     Used as the default fanout scope when an agent omits `office` from
     `cwms_search_places`. The check probes the cache for the unfiltered
     `location_catalog` key per candidate office; this is cheap because
-    `cache.get` short-circuits on miss.
+    the probe answers from the cache index without loading the catalog.
 
     Candidate set is the same heuristic slice the fallback uses, since
     diskcache keys are SHA-256 hashed and we cannot iterate them directly.
