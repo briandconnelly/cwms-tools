@@ -154,7 +154,7 @@ def test_cooldown_is_timed_from_the_failed_completion(
         raise requests.ConnectionError("down")
 
     monkeypatch.setattr(offices, "_fetch_directory_bounded", failing)
-    assert offices.directory_for_validation() == ([], True)
+    assert offices.directory_for_validation(honor_cooldown=True) == ([], True)
     assert cooldown[API_ROOT] == 1042.0
 
 
@@ -341,7 +341,7 @@ def test_delayed_older_follower_does_not_erase_a_newer_cooldown(
     monkeypatch.setattr(
         offices, "_fetch_directory_bounded", lambda: (_ for _ in ()).throw(OSError("down"))
     )
-    assert real_dfv() == ([], True)
+    assert real_dfv(honor_cooldown=True) == ([], True)
     assert API_ROOT in cooldown
     gate.set()
     follower.join(JOIN_S)
@@ -470,3 +470,54 @@ def test_preflight_session_init_is_single_under_contention(monkeypatch) -> None:
     assert len(created) == 1
     assert len({id(s) for s in out}) == 1
     assert out[0].headers["X-Api-Key"] == "k"
+
+
+def test_direct_only_failure_writes_no_cooldown(
+    configured, validating_directory, cooldown, monkeypatch
+) -> None:
+    """A failed direct directory_for_validation() leaves validation un-cooled, so a
+    validator after recovery fetches normally and rejects an unknown office."""
+    monkeypatch.setattr(
+        offices, "_fetch_directory_bounded", lambda: (_ for _ in ()).throw(OSError("down"))
+    )
+    assert offices.directory_for_validation() == ([], True)
+    assert cooldown.writes == 0 and API_ROOT not in cooldown
+    monkeypatch.setattr(offices, "_fetch_directory_bounded", lambda: [dict(r) for r in RECORDS])
+    with pytest.raises(offices.CwmsToolsError):
+        offices.require_known_office("xyz")
+
+
+def test_validator_joining_a_direct_led_failing_flight_writes_one_cooldown(
+    configured, validating_directory, cooldown, monkeypatch
+) -> None:
+    up = Upstream(fail=True)
+    monkeypatch.setattr(offices, "_fetch_directory_bounded", up)
+    leader = threading.Thread(target=offices.directory_for_validation)  # direct caller
+    leader.start()
+    assert up.entered.wait(JOIN_S)
+    result: list[str] = []
+    joiner = threading.Thread(target=lambda: result.append(offices.require_known_office("swt")))
+    joiner.start()
+    assert offices._flights[API_ROOT].wait_for_followers(1, JOIN_S)
+    up.release.set()
+    leader.join(JOIN_S)
+    joiner.join(JOIN_S)
+    assert result == ["SWT"]
+    assert up.calls == 1
+    assert cooldown.writes == 1 and API_ROOT in cooldown
+
+
+def test_participants_get_independent_result_lists(
+    configured, validating_directory, cooldown, monkeypatch
+) -> None:
+    up = Upstream()
+    monkeypatch.setattr(offices, "_fetch_directory_bounded", up)
+    results = _run_callers(
+        4,
+        offices.directory_for_validation,
+        up,
+        wait_for_followers=_followers_waiting(API_ROOT, 3),
+    )
+    assert len({id(r[0]) for r in results}) == 4
+    results[0][0].append("MUTATED")
+    assert all(r == (["NWDM", "SWT"], False) for r in results[1:])

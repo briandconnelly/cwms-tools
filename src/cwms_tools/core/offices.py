@@ -252,6 +252,10 @@ class _Flight:
             [],
             True,
         )  # degraded unless the leader says otherwise
+        # True once any cooldown-honoring validator led or joined this flight. Set only
+        # under `_flights_lock`; read under it by the leader at completion, so a
+        # validator that registered before completion is always seen.
+        self.honors_cooldown = False
         self._followers = 0
         self._cond = threading.Condition()
 
@@ -334,9 +338,10 @@ def _cached_ids(api_root: str) -> tuple[Cache | None, str | None, list[str] | No
     return cache, key, None
 
 
-def _clear_cooldown(api_root: str) -> None:
+def _clear_cooldown(api_root: str, flight: _Flight) -> None:
     with _flights_lock:
-        _directory_fallback.pop(api_root, None)
+        if flight.honors_cooldown:
+            _directory_fallback.pop(api_root, None)
 
 
 def _follower_wait_seconds() -> float:
@@ -352,7 +357,7 @@ def _lead_fetch(api_root: str, flight: _Flight) -> None:
     try:
         cache, key, ids = _cached_ids(api_root)  # a flight may have landed since our miss
         if ids is not None:
-            _clear_cooldown(api_root)
+            _clear_cooldown(api_root, flight)
             flight.result = (ids, False)
             return
         try:
@@ -361,14 +366,16 @@ def _lead_fetch(api_root: str, flight: _Flight) -> None:
             records = []
         if not records:
             with _flights_lock:
-                _directory_fallback[api_root] = time.monotonic()  # after the lookup completed
+                # Only validation flights cool down; a direct-only flight never did (#227).
+                if flight.honors_cooldown:
+                    _directory_fallback[api_root] = time.monotonic()  # after the lookup completed
             return  # flight.result stays degraded
         records.sort(key=lambda r: r["name"])
         if cache is not None and key is not None:
             with suppress(Exception):
                 cache.set(key, records, ttl=cache.ttl_for("offices"))
         flight.result = ([r["name"] for r in records], False)
-        _clear_cooldown(api_root)  # while this flight still owns the registry entry
+        _clear_cooldown(api_root, flight)  # while this flight still owns the registry entry
     finally:
         with _flights_lock:
             if _flights.get(api_root) is flight:
@@ -384,18 +391,21 @@ def _lookup_directory(api_root: str, *, honor_cooldown: bool = False) -> tuple[l
         flight = _flights.get(api_root)
         if flight is not None:
             flight.add_follower()
+            flight.honors_cooldown |= honor_cooldown
             leader = False
         elif honor_cooldown and _in_cooldown(api_root):
             # A flight failed after this caller's own cooldown check; do not refetch.
             return [], True
         else:
             flight = _flights[api_root] = _Flight()
+            flight.honors_cooldown = honor_cooldown
             leader = True
     if leader:
         _lead_fetch(api_root, flight)
     elif not flight.done.wait(_follower_wait_seconds()):
         return [], True  # timed out: degraded, and never writes the cooldown
-    return flight.result
+    ids, used_fallback = flight.result
+    return ids.copy(), used_fallback  # one list per participant
 
 
 def directory_for_validation(*, honor_cooldown: bool = False) -> tuple[list[str], bool]:
