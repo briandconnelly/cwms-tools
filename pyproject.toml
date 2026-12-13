@@ -156,5 +156,5 @@ exclude_lines = [
     "if TYPE_CHECKING:",
     "if __name__ == .__main__.:",
 ]
-fail_under = 80  # v0.1.0 floor; raise toward 95 as wrapper-error paths get hit
+fail_under = 95  # project target; measured 95.47% on every CI matrix entry (2026-12-13), margin 0.47
 show_missing = true

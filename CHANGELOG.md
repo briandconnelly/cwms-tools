@@ -7,8 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Make the two-tier cache safe under concurrent use (#225). The in-process L1 is now
+  locked (no `KeyError` when a key is evicted between lookup and recency bump, and an
+  expiry can no longer discard a concurrent replacement); writes commit L2 then L1 under
+  a per-key stripe lock so tiers never disagree about which write won; an L2 read can no
+  longer refill L1 over a newer `set`, `delete` or `clear` (cold reads now take the key's
+  stripe lock, so they cannot see a torn file-backed replacement); a non-positive TTL is
+  never published to L1; the clock never runs under a lock; and `get_cache`/`set_cache`
+  are synchronized so concurrent first callers share one instance.
+
+- Office-code validation now fetches the `/offices` directory single-flight per API root
+  (#227): concurrent cold callers share one leader's fetch instead of each starting their
+  own, and during an outage only the leader records the 60 s cooldown, timed from the
+  failed fetch. Followers wait at most the directory timeout (and no longer than their own
+  call deadline), then take the existing degraded path without touching the cooldown. The
+  shared preflight session's initialization and header refresh are now lock-protected.
+  Single-caller behavior and response fields are unchanged.
+
+- The levels listing now follows CDA's `next-page` cursor (up to 10 pages, with
+  repeated-cursor detection and the per-call deadline checked between pages) instead
+  of reading only the first 100 rows (#226). A listing that cannot be completed (a
+  failed later page, a repeated cursor, an exhausted page budget, or fewer rows than
+  CDA's `total`) is never cached and is reported as `level_lookup_status:
+  lookup_failed`, never as a `computed` classification. A caller whose wait expires
+  before pagination finishes still gets `timed_out`; the lookup keeps running and
+  caches the listing only on complete success. Malformed or changing `total` and
+  malformed cursors are rejected; they are temporary, a page-budget exhaustion is not. The levels cache key is
+  revised, so first-page listings cached by earlier versions are not served as
+  complete.
+
+- `cwms_search_places` no longer hides a failed whole-office sibling lookup (#224). The
+  failure is reported once per office in `partial_reasons` as
+  `<office>: sibling_lookup_failed (<code>)` (unexpected errors as
+  `internal_error: <ExcType>`, never the message text) with `partial: true`, on both the
+  `parameter` path and the `data_at` discovery path. Barren rows whose lookup was unresolved are
+  no longer counted in `nearby_non_matching_count`. The `scope_note`, CLI/MCP parameter
+  help, and `nearby_non_matching_count` description now say this (the capability
+  fingerprint may change if it hashes tool descriptions).
+
+- `cwms_browse_region` / `region browse` now validate `state` before any upstream call:
+  an unknown code is `invalid_field` (as in search), and a lowercase code is normalized
+  once and used for the filter, the cursor request hash, and the `state` echo (#229).
+- Browse cursors now pin the ordered row identities (as search cursors do), so a
+  result that reorders at the same row count between pages is rejected with
+  `invalid_cursor` instead of silently skipping or repeating rows (#229).
+- **Behaviour change:** an empty or whitespace-only browse `state` now returns
+  `invalid_field`; it used to mean no filter. Omit `state` to disable filtering.
+
+- `cwms-tools value get` now checks the shape of every id before fetching any of them, so a
+  malformed id anywhere in the list exits 2 with the usage error and no upstream calls.
+  Previously the ids before it were fetched and their results discarded.
+
 ### Changed
 
+- **Behaviour change:** browse cursors minted before this release (no `order`) are now
+  rejected with `invalid_cursor`; restart the browse without `cursor`. Search cursors
+  are unaffected (no cursor-version bump).
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
   on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
 - Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool

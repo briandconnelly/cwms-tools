@@ -238,13 +238,16 @@ def test_workers_one_keeps_upstream_concurrency_at_one_without_deadlock(
                 state["peak"] = max(state["peak"], state["inflight"])
             time.sleep(0.5)
             body = b'{"levels": []}'
+            # Leave the in-flight count before the body goes out: once the client has
+            # the whole body it may start its next request, and that handler thread
+            # can count itself in before this one counts itself out (a false peak of 2).
+            with lock:
+                state["inflight"] -= 1
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            with lock:
-                state["inflight"] -= 1
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     srv.daemon_threads = True

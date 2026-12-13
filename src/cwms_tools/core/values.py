@@ -73,7 +73,9 @@ def get_value(
     - `"computed"`: thresholds were resolved and applied.
     - `"timed_out"`: the upstream level lookup exceeded the budget (or too many
       distinct lookups are pending). The shared lookup keeps running under its own
-      deadline; a retry joins it, and the cached level listing may make it faster.
+      deadline; a retry joins it, and a completely-read level
+      listing is cached and may make it faster. A caller whose wait expires before
+      pagination finishes gets this status, not `lookup_failed`.
     - `"partial"`: some applicable levels resolved and some did not (an
       upstream fetch failed, a row was malformed, or the variety carries no
       numeric value). `status_class` is `unknown` (a reassuring class built on
@@ -83,7 +85,9 @@ def get_value(
     - `"no_levels"`: the listing succeeded, nothing resolved and no level read
       failed upstream (none defined, or none carries a numeric value);
       `thresholds_unresolved` may be non-empty. Retrying will not change it.
-    - `"lookup_failed"`: the upstream lookup failed: the listing failed, or nothing
+    - `"lookup_failed"`: the upstream lookup failed: the listing failed or could not be
+      read completely (a failed later page, repeated or malformed cursor, exhausted page
+      budget, `total` mismatch; unlike `partial`, no level was evaluated), or nothing
       resolved and at least one level read failed (even beside non-numeric
       levels). `level_lookup_temporary` says whether a retry may help (the
       upstream error's `temporary` flag; any failed read being temporary
@@ -754,8 +758,9 @@ def _resolve_thresholds_with_timeout(
     `CWMS_TOOLS_WORKERS` permit pool (`concurrency.upstream_slot`), and at most
     `MAX_PENDING_LOOKUPS` distinct keys run at once; further keys return `timed_out`
     immediately. The lookup runs under its own transport deadline, so it finishes
-    or fails on its own after a caller gives up. Only the listing (`levels.list_levels`)
-    is cached, so a finished background lookup warms the listing, not per-level values.
+    or fails on its own after a caller gives up. Only a completely read listing
+    (`levels.list_levels`; an incomplete one raises and is never cached) is cached, so a
+    finished background lookup warms the listing, not per-level values.
     Each caller classifies against its own observation.
 
     Returns `(thresholds_active, status_class, level_lookup_status, thresholds_unresolved,
@@ -763,7 +768,8 @@ def _resolve_thresholds_with_timeout(
     `level_lookup_status` is one of: `computed` (every applicable level resolved),
     `partial` (some did not: class is forced to `unknown`), `timed_out`, `no_levels`
     (listing succeeded, nothing resolved, no upstream failure) or `lookup_failed`
-    (listing failed, or nothing resolved and at least one read failed upstream; the
+    (listing failed or was incomplete, or nothing resolved and at least one read failed
+    upstream; the
     fifth element is then the `temporary` flag).
     """
     left = deadline.remaining()
