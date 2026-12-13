@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import http.server
 import json
+import pathlib
 import socket
 import threading
 import time
@@ -385,23 +387,6 @@ def test_deadline_is_visible_in_run_sync_workers(monkeypatch) -> None:
     assert 0 < left <= 30
 
 
-def test_a_task_that_waits_past_its_budget_in_the_queue_fails_fast(monkeypatch) -> None:
-    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.05")
-    concurrency._reset_for_tests()
-    ran: list[bool] = []
-    try:
-        with deadline.scope():
-            time.sleep(0.1)
-            with pytest.raises(CwmsToolsError) as exc:
-                concurrency.submit(lambda: ran.append(True)).result()
-    finally:
-        concurrency._reset_for_tests()
-    assert ran == []
-    assert exc.value.envelope.code == "upstream_error"
-    assert exc.value.envelope.temporary is True
-    assert exc.value.envelope.retry_after_ms == deadline.TIMEOUT_RETRY_AFTER_MS
-
-
 def test_scope_restores_the_previous_budget() -> None:
     deadline.clear()
     assert deadline.remaining() is None
@@ -503,3 +488,274 @@ def test_preflight_fetch_honors_the_call_deadline(silent, monkeypatch) -> None:
     finally:
         offices._preflight_session = None
     assert time.monotonic() - started < 1.2
+
+
+# --------------------------------------------------------------------------
+# Body reads: the socket timeout is re-armed against the remaining budget
+# --------------------------------------------------------------------------
+
+
+def _drip_every(interval: float):
+    def script(h, _n):
+        h.send_response(200)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("Content-Length", "1000")
+        h.end_headers()
+        with contextlib.suppress(OSError):
+            for _ in range(1000):
+                h.wfile.write(b" ")
+                h.wfile.flush()
+                time.sleep(interval)
+
+    return script
+
+
+def _late_byte_then_silence(h, _n):
+    h.send_response(200)
+    h.send_header("Content-Length", "1000")
+    h.end_headers()
+    h.wfile.flush()
+    with contextlib.suppress(OSError):
+        time.sleep(0.8)
+        h.wfile.write(b" ")
+        h.wfile.flush()
+        time.sleep(10)
+
+
+def test_chunks_arriving_just_under_the_read_timeout_stop_at_the_deadline(
+    scripted, monkeypatch
+) -> None:
+    srv = _serve(scripted, _drip_every(0.25))
+    _timeouts(monkeypatch, connect="0.5", read="0.3", total="0.6")
+    started = time.monotonic()
+    with deadline.scope(), pytest.raises(requests.Timeout):
+        _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
+    # Without re-arming, the third chunk (t=0.75) is waited for.
+    assert time.monotonic() - started < 0.72
+
+
+@pytest.mark.parametrize("protocol", ["HTTP/1.0", "HTTP/1.1"])  # close vs keep-alive reply
+def test_a_late_byte_then_silence_does_not_wait_a_full_read_timeout(
+    scripted, monkeypatch, protocol
+) -> None:
+    monkeypatch.setattr(_Handler, "protocol_version", protocol)
+    srv = _serve(scripted, _late_byte_then_silence)
+    _timeouts(monkeypatch, connect="0.5", read="0.9", total="1.0")
+    started = time.monotonic()
+    with deadline.scope(), pytest.raises(requests.Timeout):
+        _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
+    # Byte at 0.8 s leaves 0.2 s; an un-re-armed 0.9 s socket timeout ends at ~1.7 s.
+    assert time.monotonic() - started < 1.25
+
+
+def test_body_read_timeout_is_a_timeout_not_a_retried_connection_error(
+    scripted, sleeps, live_session, monkeypatch
+) -> None:
+    def partial_then_stall(h, _n):
+        h.send_response(200)
+        h.send_header("Content-Length", "1000")
+        h.end_headers()
+        h.wfile.write(b" " * 10)
+        h.wfile.flush()
+        with contextlib.suppress(OSError):
+            time.sleep(10)
+
+    srv = _serve(scripted, partial_then_stall)
+    _timeouts(monkeypatch, connect="0.5", read="0.3", total="10")
+    live_session(srv.port)
+    err = _cli_value()
+    assert srv.hits == 1
+    assert sleeps == []
+    _assert_timeout_envelope(err)
+
+
+def test_requests_identity_encoding_and_decodes_a_gzip_reply_anyway(scripted) -> None:
+    seen: list[str | None] = []
+    payload = gzip.compress(b'{"ok": 1}')
+
+    def script(h, _n):
+        seen.append(h.headers.get("Accept-Encoding"))
+        h.send_response(200)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("Content-Encoding", "gzip")
+        h.send_header("Content-Length", str(len(payload)))
+        h.end_headers()
+        h.wfile.write(payload)
+
+    srv = _serve(scripted, script)
+    resp = _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
+    assert seen == ["identity"]
+    assert resp.json() == {"ok": 1}
+
+
+# --------------------------------------------------------------------------
+# Executor queue time is bounded by the deadline
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def one_worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """A 1-worker pool whose only worker is held by an event-gated blocker."""
+    monkeypatch.setenv("CWMS_TOOLS_WORKERS", "1")
+    concurrency._reset_for_tests()
+    started, release = threading.Event(), threading.Event()
+    blocker = concurrency.submit(lambda: (started.set(), release.wait(10)))
+    assert started.wait(5)
+    yield release
+    release.set()
+    blocker.result(timeout=5)
+    concurrency._reset_for_tests()
+
+
+def test_run_sync_gives_up_on_a_queued_task_at_the_deadline(one_worker, monkeypatch) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
+    ran: list[bool] = []
+
+    async def go() -> None:
+        with deadline.scope():
+            await concurrency.run_sync(lambda: ran.append(True))
+
+    started = time.monotonic()
+    with pytest.raises(CwmsToolsError) as exc:
+        asyncio.run(go())
+    assert time.monotonic() - started < 1.0  # the worker is still held
+    one_worker.set()
+    concurrency.get_executor().submit(lambda: None).result(timeout=5)  # drain the queue
+    assert ran == []  # the cancelled callable never ran
+    env = exc.value.envelope
+    assert (env.code, env.temporary) == ("upstream_error", True)
+    assert env.retry_after_ms == deadline.TIMEOUT_RETRY_AFTER_MS
+
+
+def test_run_bounded_gives_up_on_a_queued_task_at_the_deadline(one_worker, monkeypatch) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
+    ran: list[bool] = []
+    started = time.monotonic()
+    with deadline.scope(), pytest.raises(CwmsToolsError):
+        concurrency.run_bounded(lambda: ran.append(True))
+    assert time.monotonic() - started < 1.0
+    one_worker.set()
+    concurrency.get_executor().submit(lambda: None).result(timeout=5)
+    assert ran == []
+
+
+def test_run_sync_and_run_bounded_pass_results_and_kwargs_through() -> None:
+    concurrency._reset_for_tests()
+    try:
+        assert concurrency.run_bounded(lambda a, b=0: a + b, 1, b=2) == 3
+        assert asyncio.run(concurrency.run_sync(lambda a, b=0: a + b, 1, b=2)) == 3
+    finally:
+        concurrency._reset_for_tests()
+
+
+def test_a_spent_budget_fails_before_queueing(monkeypatch) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.01")
+    with deadline.scope():
+        time.sleep(0.05)
+        with pytest.raises(CwmsToolsError):
+            concurrency.run_bounded(lambda: None)
+
+
+# --------------------------------------------------------------------------
+# with_status threshold wait honors the overall deadline
+# --------------------------------------------------------------------------
+
+
+def test_threshold_wait_is_clamped_to_the_overall_deadline(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from cwms_tools.core import values
+
+    gate = threading.Event()
+    monkeypatch.setattr(values, "_resolve_thresholds", lambda **_k: gate.wait(10))
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
+    started = time.monotonic()
+    with deadline.scope():
+        out = values._resolve_thresholds_with_timeout(
+            timeout=10.0,
+            office="SWT",
+            location="FOSS",
+            parameter="Elev",
+            observation=1.0,
+            unit="EN",
+            at=datetime.now(UTC),
+        )
+    gate.set()
+    assert out == ([], "unknown", "timed_out")
+    assert time.monotonic() - started < 1.0
+
+
+def test_threshold_lookup_does_not_start_when_the_budget_is_spent(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from cwms_tools.core import values
+
+    called: list[bool] = []
+    monkeypatch.setattr(values, "_resolve_thresholds", lambda **_k: called.append(True))
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.01")
+    with deadline.scope():
+        time.sleep(0.05)
+        out = values._resolve_thresholds_with_timeout(
+            timeout=10.0,
+            office="SWT",
+            location="FOSS",
+            parameter="Elev",
+            observation=1.0,
+            unit="EN",
+            at=datetime.now(UTC),
+        )
+    assert out == ([], "unknown", "timed_out")
+    assert called == []
+
+
+# --------------------------------------------------------------------------
+# Retry-After parsing never overflows
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["9" * 400, "9" * 12, "99999999999", "\u00b2", "1e400"])
+def test_absurd_retry_after_values_are_capped_or_ignored(raw: str) -> None:
+    from cwms_tools.core.errors import retry_after_ms_from_response
+
+    class _R:
+        headers = {"Retry-After": raw}  # noqa: RUF012
+
+    ms = retry_after_ms_from_response(_R())
+    assert ms is None or 0 <= ms <= 86_400_000
+
+
+def test_a_huge_retry_after_is_surfaced_not_slept_and_does_not_crash(scripted, sleeps) -> None:
+    srv = _serve(scripted, lambda h, n: _status(h, 503, "9" * 400))
+    resp = _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
+    assert resp.status_code == 503
+    assert srv.hits == 1
+    assert sleeps == []
+
+
+# --------------------------------------------------------------------------
+# Test-suite plumbing and the streaming caveat
+# --------------------------------------------------------------------------
+
+
+def test_integration_tests_keep_the_real_backoff() -> None:
+    from tests.conftest import stub_retry_sleep_applies
+
+    assert stub_retry_sleep_applies({"test_x": 1}) is True
+    assert stub_retry_sleep_applies({"integration": 1}) is False
+
+
+def test_nothing_in_src_streams_responses() -> None:
+    """Streamed responses bypass body bounding; keep it that way or bound them."""
+    root = pathlib.Path(cwms_tools_root())
+    offenders = [
+        str(p)
+        for p in root.rglob("*.py")
+        if "stream=True" in p.read_text() and p.name != "transport.py"
+    ]
+    assert offenders == []
+
+
+def cwms_tools_root() -> str:
+    import cwms_tools
+
+    return str(pathlib.Path(cwms_tools.__file__).parent)

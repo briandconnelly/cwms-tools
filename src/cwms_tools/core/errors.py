@@ -198,12 +198,16 @@ class ErrorEnvelope(CompactDumpMixin, BaseModel):
     source: SourceInfo = Field(default_factory=SourceInfo)
 
 
+#: `Retry-After` values are capped at one day when parsed.
+_MAX_RETRY_AFTER_S = 86_400
+
+
 def retry_after_ms_from_response(response: Any) -> int | None:
     """Parse a `Retry-After` header into milliseconds, or None.
 
     Accepts the two RFC 9110 forms: delta-seconds (e.g. `Retry-After: 30`) and
     an HTTP-date. Duck-types the response so this module stays decoupled from
-    `requests`. A date in the past clamps to 0.
+    `requests`. A date in the past clamps to 0; anything over a day is capped at one day.
     """
     headers = getattr(response, "headers", None)
     if headers is None:
@@ -212,8 +216,11 @@ def retry_after_ms_from_response(response: Any) -> int | None:
     if not raw:
         return None
     raw = str(raw).strip()
-    if raw.isdigit():
-        return int(raw) * 1000
+    if raw.isascii() and raw.isdigit():
+        # Cap before converting: an absurd value must not overflow a later float
+        # division, or hit Python's int-string length limit.
+        seconds = _MAX_RETRY_AFTER_S if len(raw) > 9 else min(int(raw), _MAX_RETRY_AFTER_S)
+        return seconds * 1000
     try:
         when = parsedate_to_datetime(raw)
     except (TypeError, ValueError):
@@ -221,7 +228,7 @@ def retry_after_ms_from_response(response: Any) -> int | None:
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
     delta_ms = int((when - datetime.now(UTC)).total_seconds() * 1000)
-    return max(0, delta_ms)
+    return min(max(0, delta_ms), _MAX_RETRY_AFTER_S * 1000)
 
 
 def upstream_error_from_status(

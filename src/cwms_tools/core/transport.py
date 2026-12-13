@@ -10,6 +10,9 @@ cwms-python mounts an `HTTPAdapter` with `Retry(total=6)` and calls
   (`core/deadline.py`), and reads the body itself so a slow drip is bounded by the
   deadline too (a read timeout only bounds inactivity).
 
+Streaming (`stream=True`) requests are returned unbuffered and so are NOT bounded
+by the deadline; nothing in cwms-tools or the cwms-python read paths streams.
+
 When a retry would not fit in the remaining budget (or `Retry-After` exceeds
 `MAX_RETRY_AFTER_S`), the last response is returned as-is so the caller's own status
 classification reports it, with `retry_after_ms` where the server gave one.
@@ -17,12 +20,17 @@ classification reports it, with `retry_after_ms` where the server gave one.
 
 from __future__ import annotations
 
+import io
 import time
 from typing import TYPE_CHECKING, Any
 
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import ReadTimeout
+from urllib3 import HTTPHeaderDict
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
+from urllib3.exceptions import ReadTimeoutError
+from urllib3.response import HTTPResponse as Urllib3Response
 
 from cwms_tools.core import deadline
 from cwms_tools.core.errors import retry_after_ms_from_response
@@ -51,13 +59,17 @@ class BoundedAdapter(HTTPAdapter):
         super().__init__(max_retries=0, **kwargs)
         self._max_attempts = max_attempts
 
-    def _attempt_timeout(self, timeout: Any, left: float | None) -> tuple[float, float]:
+    @staticmethod
+    def _base_timeouts(timeout: Any) -> tuple[float, float]:
         if timeout is None:
-            connect, read = deadline.connect_timeout(), deadline.read_timeout()
-        elif isinstance(timeout, tuple):
+            return deadline.connect_timeout(), deadline.read_timeout()
+        if isinstance(timeout, tuple):
             connect, read = timeout
-        else:
-            connect = read = timeout
+            return connect, read
+        return timeout, timeout
+
+    def _attempt_timeout(self, timeout: Any, left: float | None) -> tuple[float, float]:
+        connect, read = self._base_timeouts(timeout)
         if left is not None:
             connect, read = min(connect, left), min(read, left)
         return connect, read
@@ -69,7 +81,8 @@ class BoundedAdapter(HTTPAdapter):
         pause = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2**attempt)
         ms = retry_after_ms_from_response(response) if response is not None else None
         if ms is not None:
-            if ms / 1000 > MAX_RETRY_AFTER_S:
+            # Integer comparison: a huge `Retry-After` must not reach float division.
+            if ms > MAX_RETRY_AFTER_S * 1000:
                 return None
             pause = max(pause, ms / 1000)
         left = deadline.remaining()
@@ -86,6 +99,10 @@ class BoundedAdapter(HTTPAdapter):
         cert: Any = None,
         proxies: Any = None,
     ) -> Response:
+        # Bodies are read here, so ask for an identity encoding (decoding is also
+        # done by us, below, from fully buffered bytes).
+        request.headers["Accept-Encoding"] = "identity"
+        read_base = self._base_timeouts(timeout)[1]
         attempt = 0
         while True:
             left = deadline.remaining()
@@ -101,7 +118,7 @@ class BoundedAdapter(HTTPAdapter):
                     proxies=proxies,
                 )
                 if not stream:
-                    self._read_body(response, request)
+                    self._read_body(response, request, read_base)
             except RequestsConnectionError:
                 pause = self._pause(attempt, None)
                 if pause is None:
@@ -119,37 +136,83 @@ class BoundedAdapter(HTTPAdapter):
             return response
 
     @staticmethod
-    def _check_deadline(request: PreparedRequest) -> None:
+    def _arm_socket(raw: Any, read_base: float, request: PreparedRequest) -> None:
+        """Before a blocking read: raise if out of budget, else cap the socket timeout.
+
+        The socket timeout set at connect time covers one attempt, not the time
+        left in the call, so it is re-armed to `min(read timeout, remaining)`
+        before every read.
+        """
         left = deadline.remaining()
         if left is not None and left <= 0:
             raise deadline.DeadlineExceeded(
                 "per-call deadline exhausted while reading the response", request=request
             )
+        sock = _socket_of(raw)
+        if sock is not None:
+            sock.settimeout(read_base if left is None else min(read_base, left))
 
     @staticmethod
-    def _read_body(response: Response, request: PreparedRequest) -> None:
+    def _read_body(response: Response, request: PreparedRequest, read_base: float) -> None:
         """Buffer the body under the deadline (requests would otherwise read it unbounded)."""
         chunks: list[bytes] = []
         raw = response.raw
         try:
-            # `read1` returns as soon as any bytes arrive, so the deadline is checked
-            # between arrivals; `read(n)`/`iter_content(n)` block until n bytes.
             if hasattr(raw, "read1"):
-                while data := raw.read1(_CHUNK, decode_content=True):
+                # `read1` returns as soon as any bytes arrive (`read(n)` blocks for n).
+                # Raw bytes: decoding inside `read1` can loop on input that decodes to
+                # nothing, outside our control.
+                while True:
+                    BoundedAdapter._arm_socket(raw, read_base, request)
+                    data = raw.read1(_CHUNK, decode_content=False)
+                    if not data:
+                        break
                     chunks.append(data)
-                    BoundedAdapter._check_deadline(request)
             else:  # pragma: no cover - urllib3 < 2
                 for data in response.iter_content(8192):
                     chunks.append(data)
-                    BoundedAdapter._check_deadline(request)
+                    BoundedAdapter._arm_socket(raw, read_base, request)
+        except ReadTimeoutError as exc:
+            response.close()
+            raise ReadTimeout(exc, request=request) from exc
         except Urllib3HTTPError as exc:
             response.close()
             raise RequestsConnectionError(exc, request=request) from exc
         except BaseException:
             response.close()
             raise
-        response._content = b"".join(chunks)
+        body = b"".join(chunks)
+        if raw.headers.get("Content-Encoding"):
+            body = _decode(raw, body)
+        response._content = body
         response._content_consumed = True
+
+
+def _socket_of(raw: Any) -> Any:
+    """The live socket behind a urllib3 response, or None (e.g. a mocked/in-memory body).
+
+    The connection still owns it for keep-alive replies; for `Connection: close`
+    replies http.client hands it to the response's file object instead.
+    """
+    sock = getattr(getattr(raw, "_connection", None), "sock", None)
+    if sock is None:
+        sock = getattr(
+            getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None), "_sock", None
+        )
+    return sock
+
+
+def _decode(raw: Any, body: bytes) -> bytes:
+    """Content-decode fully buffered bytes (a server may ignore `Accept-Encoding`)."""
+    headers = HTTPHeaderDict(raw.headers)
+    for name in ("Content-Length", "Transfer-Encoding"):
+        headers.discard(name)
+    try:
+        return Urllib3Response(
+            body=io.BytesIO(body), headers=headers, status=raw.status, preload_content=False
+        ).read(decode_content=True)
+    except Urllib3HTTPError as exc:
+        raise RequestsConnectionError(f"undecodable response body ({type(exc).__name__})") from exc
 
 
 def mount_bounded(session: Any, *, pool_size: int, max_attempts: int = MAX_ATTEMPTS) -> None:

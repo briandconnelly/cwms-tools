@@ -110,7 +110,8 @@ def exceeded_error(*, endpoint: str | None = None) -> CwmsToolsError:
     """The structured `upstream_error` for an exhausted budget (temporary, with retry hint)."""
     return CwmsToolsError.of(
         ErrorCode.UPSTREAM_ERROR,
-        f"Per-call time budget of {overall_deadline():g}s exhausted before the upstream answered.",
+        f"Upstream request timed out: the {overall_deadline():g}s per-call time budget "
+        "was exhausted.",
         endpoints_called=[endpoint] if endpoint else [],
         temporary=True,
         retry_after_ms=TIMEOUT_RETRY_AFTER_MS,
