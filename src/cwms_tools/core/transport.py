@@ -41,7 +41,7 @@ from urllib3.exceptions import HTTPError as Urllib3HTTPError
 from urllib3.exceptions import ReadTimeoutError
 from urllib3.response import HTTPResponse as Urllib3Response
 
-from cwms_tools.core import deadline
+from cwms_tools.core import concurrency, deadline
 from cwms_tools.core.errors import retry_after_ms_from_response
 
 if TYPE_CHECKING:
@@ -237,6 +237,36 @@ class BoundedAdapter(HTTPAdapter):
         read_base = self._base_timeouts(timeout)[1]
         attempt = 0
         while True:
+            try:
+                response = self._attempt(request, stream, timeout, verify, cert, proxies, read_base)
+            except RequestsConnectionError:
+                pause = self._pause(attempt, None)
+                if pause is None:
+                    raise
+                _sleep(pause)  # the permit was released with the attempt
+                attempt += 1
+                continue
+            if response.status_code in RETRY_STATUSES:
+                pause = self._pause(attempt, response)
+                if pause is not None:
+                    response.close()
+                    _sleep(pause)
+                    attempt += 1
+                    continue
+            return response
+
+    def _attempt(
+        self,
+        request: PreparedRequest,
+        stream: bool,
+        timeout: Any,
+        verify: Any,
+        cert: Any,
+        proxies: Any,
+        read_base: float,
+    ) -> Response:
+        """One HTTP attempt under one shared upstream permit (released on every path)."""
+        with concurrency.upstream_slot():
             left = deadline.remaining()
             if left is not None and left <= 0:
                 raise deadline.DeadlineExceeded("per-call deadline exhausted", request=request)
@@ -262,25 +292,11 @@ class BoundedAdapter(HTTPAdapter):
                     raise deadline.DeadlineExceeded(
                         "per-call deadline exhausted", request=request
                     ) from exc
-                if not isinstance(exc, RequestsConnectionError):
-                    raise
-                pause = self._pause(attempt, None)
-                if pause is None:
-                    raise
-                _sleep(pause)
-                attempt += 1
-                continue
+                raise
             finally:
                 watchdog.disarm()
                 _local.watchdog = None
-            if response.status_code in RETRY_STATUSES:
-                pause = self._pause(attempt, response)
-                if pause is not None:
-                    response.close()
-                    _sleep(pause)
-                    attempt += 1
-                    continue
-            return response
+        return response
 
     @staticmethod
     def _arm_socket(watchdog: _Watchdog, read_base: float, request: PreparedRequest) -> None:

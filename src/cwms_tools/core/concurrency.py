@@ -6,6 +6,13 @@ Single `ThreadPoolExecutor` owned by this module — every blocking call into
 `--isolated`) regardless of how many concurrent MCP tool calls arrive. The pool and
 its size are resolved lazily on first use, after CLI flags are parsed.
 
+The ceiling also covers work that runs off the pool: `upstream_slot()` is a shared
+permit (size `max_workers()`) that `core/transport.py` holds around every actual HTTP
+attempt, so the background `with_status` threshold lookups (`core/values.py`, a small
+capped set of daemon threads) cannot add upstream capacity beyond the pool. The permit
+is held only while a request is in flight, never while waiting on another task or
+sleeping between retries, so `CWMS_TOOLS_WORKERS=1` cannot deadlock.
+
 Crucially: **do not** use `asyncio.to_thread(...)` from MCP handlers. That
 dispatches onto the event loop's default unbounded thread pool, bypassing this
 ceiling and producing the oversubscription pattern described in the plan.
@@ -14,6 +21,7 @@ ceiling and producing the oversubscription pattern described in the plan.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import math
 import os
@@ -26,7 +34,7 @@ from typing import TYPE_CHECKING, TypeVar
 from cwms_tools.core import deadline
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
 
 _DEFAULT_WORKERS = 8
 T = TypeVar("T")
@@ -53,6 +61,30 @@ def max_workers() -> int:
 _lock = threading.Lock()
 _state: dict[str, ThreadPoolExecutor | None] = {"executor": None}
 _closed: list[bool] = [False]
+_slots: list[threading.BoundedSemaphore | None] = [None]
+
+
+@contextlib.contextmanager
+def upstream_slot() -> Generator[None]:
+    """Hold one of `max_workers()` shared upstream-I/O permits for the block.
+
+    Wrap only the HTTP attempt itself: never wait on a future or another permit inside.
+    Waiting for a permit is bounded by the per-call deadline (`DeadlineExceeded`);
+    with no deadline it waits indefinitely.
+    """
+    with _lock:
+        sem = _slots[0]
+        if sem is None:
+            sem = _slots[0] = threading.BoundedSemaphore(max_workers())
+    left = deadline.remaining()
+    if left is None:
+        sem.acquire()
+    elif left <= 0 or not sem.acquire(timeout=left):
+        raise deadline.DeadlineExceeded("per-call deadline exhausted waiting for an upstream slot")
+    try:
+        yield
+    finally:
+        sem.release()
 
 
 def fanout_budget() -> int:
@@ -168,6 +200,7 @@ def _reset_for_tests() -> None:
     shutdown()
     with _lock:
         _state["executor"] = None
+        _slots[0] = None
         _closed[0] = False
 
 
@@ -194,4 +227,5 @@ __all__ = [
     "run_sync",
     "shutdown",
     "submit",
+    "upstream_slot",
 ]

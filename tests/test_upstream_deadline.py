@@ -676,7 +676,7 @@ def test_threshold_wait_is_clamped_to_the_overall_deadline(monkeypatch) -> None:
     from cwms_tools.core import values
 
     gate = threading.Event()
-    monkeypatch.setattr(values, "_resolve_thresholds", lambda **_k: gate.wait(10))
+    monkeypatch.setattr(values, "_resolve_raw", lambda **_k: gate.wait(10))
     monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
     started = time.monotonic()
     with deadline.scope():
@@ -700,7 +700,7 @@ def test_threshold_lookup_does_not_start_when_the_budget_is_spent(monkeypatch) -
     from cwms_tools.core import values
 
     called: list[bool] = []
-    monkeypatch.setattr(values, "_resolve_thresholds", lambda **_k: called.append(True))
+    monkeypatch.setattr(values, "_resolve_raw", lambda **_k: called.append(True))
     monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.01")
     with deadline.scope():
         time.sleep(0.05)
