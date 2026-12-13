@@ -368,28 +368,129 @@ def test_map_bounded_keyboard_interrupt_stops_claims_single_worker(fresh_pool) -
     assert called == ["A"]
 
 
+@pytest.fixture
+def tracked_calls(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Capture every `_Call` created by `map_bounded` (test-only introspection)."""
+    made: list[Any] = []
+    real = concurrency._Call
+
+    class Tracked(real):  # type: ignore[valid-type, misc]
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            super().__init__(*a, **kw)
+            made.append(self)
+
+    monkeypatch.setattr(concurrency, "_Call", Tracked)
+    return made
+
+
 def test_map_bounded_system_exit_in_helper_stops_claims_and_reraises_in_caller(
-    fresh_pool,
+    fresh_pool, tracked_calls
 ) -> None:
     fresh_pool(4)
     caller = threading.get_ident()
     both_claimed = threading.Barrier(2, timeout=_T)
-    helper_raised = threading.Event()
     called: list[int] = []
 
     def fn(i: int) -> int:
         called.append(i)
         both_claimed.wait()  # caller and helper each hold one item
         if threading.get_ident() == caller:
-            helper_raised.wait(_T)  # the caller's item finishes only after the helper raised
+            # release only once the helper's drain has recorded the fatal exception
+            deadline_at = time.monotonic() + _T
+            while tracked_calls[0].fatal is None and time.monotonic() < deadline_at:
+                time.sleep(0.001)
             return i
-        helper_raised.set()
         raise SystemExit(3)
 
     with pytest.raises(SystemExit) as exc:
         concurrency.map_bounded(fn, range(6), max_parallel=2)
     assert exc.value.code == 3
     assert len(called) == 2  # nothing claimed after the helper raised
+
+
+class _InterruptingCondition:
+    """Condition wrapper whose `wait_for` raises KeyboardInterrupt the first `times` calls."""
+
+    def __init__(self, inner: Any, times: int, on_interrupt: Any) -> None:
+        self._inner = inner
+        self._left = times
+        self._on_interrupt = on_interrupt
+
+    def __enter__(self):
+        return self._inner.__enter__()
+
+    def __exit__(self, *exc: Any):
+        return self._inner.__exit__(*exc)
+
+    def notify_all(self) -> None:
+        self._inner.notify_all()
+
+    def wait_for(self, predicate, timeout=None):
+        if self._left > 0:
+            self._left -= 1
+            self._on_interrupt()
+            raise KeyboardInterrupt
+        return self._inner.wait_for(predicate, timeout)
+
+
+def _interrupting_calls(monkeypatch, times: int, on_interrupt) -> None:
+    real = concurrency._Call
+
+    class Interrupting(real):  # type: ignore[valid-type, misc]
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            super().__init__(*a, **kw)
+            self.cond = _InterruptingCondition(self.cond, times, on_interrupt)
+
+    monkeypatch.setattr(concurrency, "_Call", Interrupting)
+
+
+def test_map_bounded_interrupt_during_wait_lets_running_items_finish(
+    fresh_pool, monkeypatch
+) -> None:
+    fresh_pool(4)
+    caller = threading.get_ident()
+    both_claimed = threading.Barrier(2, timeout=_T)
+    interrupted = threading.Event()
+    finished: list[int] = []
+    _interrupting_calls(monkeypatch, 1, interrupted.set)
+
+    def fn(i: int) -> int:
+        if i < 2:
+            both_claimed.wait()  # only the first two claims (caller + helper)
+        if i < 2 and threading.get_ident() != caller:
+            interrupted.wait(_T)  # helper still running when the caller is interrupted
+            time.sleep(0.1)  # only widens the window on a broken implementation
+            finished.append(i)
+        return i
+
+    with pytest.raises(KeyboardInterrupt):
+        concurrency.map_bounded(fn, range(6), max_parallel=2)
+    assert len(finished) == 1  # the helper's item completed before the re-raise
+
+
+def test_map_bounded_second_interrupt_abandons_wait_without_helper_errors(
+    fresh_pool, monkeypatch
+) -> None:
+    fresh_pool(4)
+    caller = threading.get_ident()
+    both_claimed = threading.Barrier(2, timeout=_T)
+    release = threading.Event()
+    helper_done = threading.Event()
+    _interrupting_calls(monkeypatch, 2, lambda: None)
+
+    def fn(i: int) -> int:
+        if i < 2:
+            both_claimed.wait()  # only the first two claims (caller + helper)
+        if i < 2 and threading.get_ident() != caller:
+            release.wait(_T)
+            helper_done.set()
+        return i
+
+    with pytest.raises(KeyboardInterrupt):
+        concurrency.map_bounded(fn, range(6), max_parallel=2)  # returns while helper blocked
+    assert not helper_done.is_set()
+    release.set()
+    assert helper_done.wait(_T)  # the late helper finishes cleanly against closed state
 
 
 def test_map_bounded_late_helper_retains_nothing(fresh_pool) -> None:
