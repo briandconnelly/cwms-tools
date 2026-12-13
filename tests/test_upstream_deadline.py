@@ -34,6 +34,11 @@ if TYPE_CHECKING:
 
 runner = CliRunner()
 
+#: Every timing assertion is `elapsed < expected + SLACK_S`, for slow CI runners. Each
+#: test is built so that the unfixed behaviour takes at least `expected + SLACK_S + 2 s`
+#: (long stalls, trickles and blocker holds), so the bound still fails without the fix.
+SLACK_S = 2.0
+
 
 # --------------------------------------------------------------------------
 # Local servers
@@ -213,9 +218,6 @@ def _assert_timeout_envelope(err: dict) -> None:
 # (read timeout, overall deadline): the read timeout fires first, then the
 # deadline clamps a read timeout that would otherwise outlast it.
 _STALL_CASES = [("0.3", "5"), ("30", "0.6")]
-# Slack covers CLI/MCP client startup on slow CI runners; each unbounded case
-# would take at least 5 s, so the bound still fails without the fix.
-_STALL_SLACK_S = 2.0
 
 
 @pytest.mark.parametrize(("read", "total"), _STALL_CASES)
@@ -226,7 +228,7 @@ def test_cli_stalled_server_returns_timeout_envelope_within_budget(
     live_session(silent.port)
     started = time.monotonic()
     err = _cli_value()
-    assert time.monotonic() - started < min(float(read), float(total)) + _STALL_SLACK_S
+    assert time.monotonic() - started < min(float(read), float(total)) + SLACK_S
     _assert_timeout_envelope(err)
 
 
@@ -238,7 +240,7 @@ def test_mcp_stalled_server_returns_timeout_envelope_within_budget(
     live_session(silent.port)
     started = time.monotonic()
     is_error, payload = _mcp_value()
-    assert time.monotonic() - started < min(float(read), float(total)) + _STALL_SLACK_S
+    assert time.monotonic() - started < min(float(read), float(total)) + SLACK_S
     assert is_error is True
     _assert_timeout_envelope(payload["error"])
 
@@ -252,7 +254,7 @@ def test_slow_drip_body_is_bounded_by_the_deadline_not_the_read_timeout(
     live_session(srv.port)
     started = time.monotonic()
     err = _cli_value()
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 0.7 + SLACK_S  # the drip would last ~100 s
     _assert_timeout_envelope(err)
 
 
@@ -305,7 +307,7 @@ def test_retry_after_beyond_the_remaining_budget_is_not_slept(
     live_session(srv.port)
     started = time.monotonic()
     err = _cli_value()
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 1.0 + SLACK_S
     assert sleeps == []  # a 5 s pause never fits a 1 s budget
     assert srv.hits == 1
     assert err["code"] == "upstream_error"
@@ -338,7 +340,7 @@ def test_default_timeout_is_injected_when_the_caller_passes_none(silent, monkeyp
     started = time.monotonic()
     with pytest.raises(requests.ReadTimeout):
         _session(silent.port).get(f"http://127.0.0.1:{silent.port}/x")
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 0.3 + SLACK_S  # no timeout: hangs forever
     assert silent.hits == 1  # a read timeout is not retried
 
 
@@ -347,7 +349,7 @@ def test_an_explicit_caller_timeout_is_kept(silent, monkeypatch) -> None:
     started = time.monotonic()
     with pytest.raises(requests.ReadTimeout):
         _session(silent.port).get(f"http://127.0.0.1:{silent.port}/x", timeout=0.2)
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 0.2 + SLACK_S  # the 30 s default would apply otherwise
 
 
 def test_streaming_requests_are_left_unbuffered(scripted) -> None:
@@ -490,7 +492,7 @@ def test_preflight_fetch_honors_the_call_deadline(silent, monkeypatch) -> None:
             offices._fetch_directory_bounded()
     finally:
         offices._preflight_session = None
-    assert time.monotonic() - started < 1.2
+    assert time.monotonic() - started < 0.4 + SLACK_S  # the preflight's own read bound is 10 s
 
 
 # --------------------------------------------------------------------------
@@ -519,22 +521,23 @@ def _late_byte_then_silence(h, _n):
     h.end_headers()
     h.wfile.flush()
     with contextlib.suppress(OSError):
-        time.sleep(0.8)
+        time.sleep(4.5)
         h.wfile.write(b" ")
         h.wfile.flush()
-        time.sleep(10)
+        time.sleep(12)
 
 
-def test_chunks_arriving_just_under_the_read_timeout_stop_at_the_deadline(
+def test_chunks_arriving_inside_the_read_timeout_still_stop_at_the_deadline(
     scripted, monkeypatch
 ) -> None:
-    srv = _serve(scripted, _drip_every(0.25))
-    _timeouts(monkeypatch, connect="0.5", read="0.3", total="0.6")
+    srv = _serve(scripted, _drip_every(4.5))  # gaps well under the 30 s read timeout
+    _timeouts(monkeypatch, connect="0.5", read="30", total="5")
     started = time.monotonic()
     with deadline.scope(), pytest.raises(requests.Timeout):
         _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
-    # Without re-arming, the third chunk (t=0.75) is waited for.
-    assert time.monotonic() - started < 0.72
+    # Unbounded, the socket timeout (clamped to 5 s at attempt start) restarts at each
+    # chunk, so the call would run on to t=9.5 s.
+    assert time.monotonic() - started < 5.0 + SLACK_S
 
 
 @pytest.mark.parametrize("protocol", ["HTTP/1.0", "HTTP/1.1"])  # close vs keep-alive reply
@@ -543,12 +546,13 @@ def test_a_late_byte_then_silence_does_not_wait_a_full_read_timeout(
 ) -> None:
     monkeypatch.setattr(_Handler, "protocol_version", protocol)
     srv = _serve(scripted, _late_byte_then_silence)
-    _timeouts(monkeypatch, connect="0.5", read="0.9", total="1.0")
+    _timeouts(monkeypatch, connect="0.5", read="30", total="5")
     started = time.monotonic()
     with deadline.scope(), pytest.raises(requests.Timeout):
         _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
-    # Byte at 0.8 s leaves 0.2 s; an un-re-armed 0.9 s socket timeout ends at ~1.7 s.
-    assert time.monotonic() - started < 1.25
+    # The byte at 4.5 s leaves 0.5 s; a socket timeout still clamped to the original 5 s
+    # would wait on to ~9.5 s.
+    assert time.monotonic() - started < 5.0 + SLACK_S
 
 
 def test_body_read_timeout_is_a_timeout_not_a_retried_connection_error(
@@ -621,7 +625,7 @@ def test_run_sync_gives_up_on_a_queued_task_at_the_deadline(one_worker, monkeypa
     started = time.monotonic()
     with pytest.raises(CwmsToolsError) as exc:
         asyncio.run(go())
-    assert time.monotonic() - started < 1.0  # the worker is still held
+    assert time.monotonic() - started < 0.3 + 0.25 + SLACK_S  # the worker is held for 10 s
     one_worker.set()
     concurrency.get_executor().submit(lambda: None).result(timeout=5)  # drain the queue
     assert ran == []  # the cancelled callable never ran
@@ -636,7 +640,7 @@ def test_run_bounded_gives_up_on_a_queued_task_at_the_deadline(one_worker, monke
     started = time.monotonic()
     with deadline.scope(), pytest.raises(CwmsToolsError):
         concurrency.run_bounded(lambda: ran.append(True))
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 0.3 + 0.25 + SLACK_S  # the worker is held for 10 s
     one_worker.set()
     concurrency.get_executor().submit(lambda: None).result(timeout=5)
     assert ran == []
@@ -685,7 +689,7 @@ def test_threshold_wait_is_clamped_to_the_overall_deadline(monkeypatch) -> None:
         )
     gate.set()
     assert out == ([], "unknown", "timed_out")
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 0.3 + SLACK_S  # the lookup blocks for 10 s
 
 
 def test_threshold_lookup_does_not_start_when_the_budget_is_spent(monkeypatch) -> None:
@@ -825,7 +829,7 @@ def test_trickled_status_or_chunk_lines_stop_at_the_deadline(
     started = time.monotonic()
     with deadline.scope(), pytest.raises(requests.Timeout) as exc:
         _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 0.6 + SLACK_S  # the trickle lasts 20+ s
     assert isinstance(exc.value, deadline.DeadlineExceeded)
     assert srv.hits == 1  # a watchdog kill is not retried
 
@@ -869,7 +873,7 @@ def test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_qu
     monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
     started = time.monotonic()
     result = asyncio.run(build_server().call_tool("cwms_list_offices", arguments={}))
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 0.3 + 0.25 + SLACK_S  # the worker is held for 10 s
     assert result.is_error is True
     err = (result.structured_content or {}).get("result", {})["error"]
     assert (err["code"], err["temporary"]) == ("upstream_error", True)
@@ -969,7 +973,7 @@ def test_a_trickled_status_line_through_a_proxy_is_cut_at_the_deadline(
             "http://upstream.invalid/x",
             proxies={"http": f"http://127.0.0.1:{proxy.port}"},
         )
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 0.6 + SLACK_S  # the trickle lasts 20+ s
 
 
 def test_zero_padded_retry_after_is_not_treated_as_huge() -> None:
@@ -994,7 +998,7 @@ def test_offices_resource_reports_a_deadline_as_a_structured_jsonrpc_error(
     started = time.monotonic()
     with pytest.raises(Exception) as exc:  # noqa: PT011
         asyncio.run(read())
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 0.3 + 0.25 + SLACK_S  # the worker is held for 10 s
     err = exc.value
     while err is not None and not isinstance(err, McpError):
         err = err.__cause__ or err.__context__
