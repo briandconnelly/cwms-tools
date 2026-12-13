@@ -28,16 +28,18 @@ import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
 from cwms_tools.core import deadline
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Iterable
 
 _DEFAULT_WORKERS = 8
 T = TypeVar("T")
+I = TypeVar("I")  # noqa: E741 - item type, paired with T
 
 
 def max_workers() -> int:
@@ -195,6 +197,103 @@ def run_bounded(fn: Callable[..., T], /, *args: object, **kwargs: object) -> T:
         raise deadline.exceeded_error() from None
 
 
+@dataclass(frozen=True, slots=True)
+class TaskResult(Generic[T]):
+    """Outcome of one `map_bounded` item: a `value`, or the `error` it raised."""
+
+    value: T | None = None
+    error: BaseException | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    def unwrap(self) -> T:
+        """Return the value, or re-raise the captured exception (original traceback)."""
+        if self.error is not None:
+            raise self.error
+        return cast("T", self.value)
+
+
+def _run_task(fn: Callable[[I], T], item: I, ctx: contextvars.Context) -> TaskResult[T]:
+    """Run one item in its own context copy; the deadline is checked before it starts."""
+
+    def checked() -> T:
+        deadline.check()
+        return fn(item)
+
+    try:
+        return TaskResult(value=ctx.run(checked))
+    except BaseException as exc:
+        return TaskResult(error=exc)
+
+
+def map_bounded(
+    fn: Callable[[I], T],
+    items: Iterable[I],
+    *,
+    max_parallel: int | None = None,
+) -> list[TaskResult[T]]:
+    """Ordered, bounded, per-item-fallible parallel map: `[fn(i) for i in items]`.
+
+    Contract:
+    - Results are in input order whatever the completion order; one `TaskResult`
+      per item. An exception in `fn` is captured on that item (`.error`) and never
+      aborts the others; the caller decides (`.unwrap()` re-raises).
+    - Caller-runs: the calling thread drains the item queue itself, and up to
+      `max_parallel - 1` helper drains run on the shared executor (no new pool, so
+      process-wide concurrency stays bounded by `CWMS_TOOLS_WORKERS`). A helper only
+      ever executes `fn`; it never waits on anything scheduled in the pool, and the
+      caller only waits for items a helper is already running. So it is safe when
+      the caller is itself a pool worker, and with `CWMS_TOOLS_WORKERS=1` (no helpers
+      are scheduled; the map degrades to serial). A helper that never gets a thread
+      finds an empty queue and exits.
+    - `max_parallel` defaults to `fanout_budget()` (half the workers), leaving pool
+      capacity for other calls; it is also capped at `max_workers()`.
+    - Each item runs in its own `contextvars` copy taken in the calling thread, so
+      the per-call deadline travels with it and `ContextVar` writes inside `fn` stay
+      local (they do not merge back; return data instead).
+    - An item not yet started when the per-call deadline expires is not run: its
+      result is the deadline `upstream_error` envelope. Items already running
+      observe the deadline themselves (every upstream request is deadline-bounded).
+    - Upstream HTTP concurrency stays bounded by `upstream_slot()` (held in transport).
+    """
+    work = list(items)
+    n = len(work)
+    results: list[TaskResult[T] | None] = [None] * n
+    if n == 0:
+        return []
+    ctxs = [contextvars.copy_context() for _ in work]
+    cap = min(max_parallel if max_parallel is not None else fanout_budget(), max_workers())
+    lock = threading.Lock()
+    finished = threading.Condition()
+    cursor = [0]
+    done = [0]
+
+    def drain() -> None:
+        while True:
+            with lock:
+                i = cursor[0]
+                if i >= n:
+                    return
+                cursor[0] = i + 1
+            results[i] = _run_task(fn, work[i], ctxs[i])
+            with finished:
+                done[0] += 1
+                if done[0] == n:
+                    finished.notify_all()
+
+    for _ in range(min(n, max(1, cap)) - 1):
+        try:
+            get_executor().submit(drain)
+        except RuntimeError:  # pool shut down: the caller drains everything
+            break
+    drain()
+    with finished:
+        finished.wait_for(lambda: done[0] == n)
+    return [r for r in results if r is not None]
+
+
 def _reset_for_tests() -> None:
     """Test seam: drop any pool and reopen the module for use."""
     shutdown()
@@ -220,8 +319,10 @@ def shutdown(*, wait: bool = True) -> None:
 
 
 __all__ = [
+    "TaskResult",
     "fanout_budget",
     "get_executor",
+    "map_bounded",
     "max_workers",
     "run_bounded",
     "run_sync",

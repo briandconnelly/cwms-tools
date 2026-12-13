@@ -2884,3 +2884,133 @@ def test_fallback_failure_still_counts_data_bearing_non_matches(monkeypatch):
     assert out["partial"] is True
     assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
     assert out["nearby_non_matching_count"] == 1
+
+
+# --- concurrent office gathering (#231a) ---------------------------------------
+
+
+def _gather_rows(office_id: str) -> list[dict]:
+    return [{"office_id": office_id, "name": f"{office_id}-X", "parameter_count": 1}]
+
+
+@pytest.fixture
+def gather_pool(monkeypatch: pytest.MonkeyPatch):
+    from cwms_tools.core import concurrency
+
+    def configure(workers: int) -> None:
+        monkeypatch.setenv("CWMS_TOOLS_WORKERS", str(workers))
+        concurrency._reset_for_tests()
+
+    configure(4)
+    yield configure
+    concurrency._reset_for_tests()
+
+
+def test_gather_enriched_offices_overlap(monkeypatch, gather_pool) -> None:
+    gather_pool(8)  # fan-out parallelism is fanout_budget() == 4
+    import threading
+
+    barrier = threading.Barrier(3, timeout=10)  # only passes if all 3 run at once
+
+    def search(office_id, query, *, use_cache=True):
+        barrier.wait()
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    rows, reasons, temp = places._gather_enriched(
+        ["SWT", "MVS", "LRN"], "q", use_cache=True, reraise_single=False
+    )
+    assert [r["office_id"] for r in rows] == ["SWT", "MVS", "LRN"]
+    assert reasons == [] and temp == []
+
+
+def test_gather_enriched_order_is_input_order_when_completion_reverses(
+    monkeypatch, gather_pool
+) -> None:
+    gather_pool(8)  # fan-out parallelism is fanout_budget() == 4
+    import threading
+
+    order = ["A", "B", "C"]
+    gates = {o: threading.Event() for o in order}
+    barrier = threading.Barrier(3, timeout=10)
+    gates["C"].set()
+
+    def search(office_id, query, *, use_cache=True):
+        barrier.wait()
+        gates[office_id].wait(10)
+        prev = {"B": "A", "C": "B"}.get(office_id)
+        if prev:
+            gates[prev].set()
+        if office_id == "B":
+            raise CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "x", temporary=True)
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    rows, reasons, temp = places._gather_enriched(order, "q", use_cache=True, reraise_single=False)
+    assert [r["office_id"] for r in rows] == ["A", "C"]
+    assert reasons == ["B: upstream_error"]
+    assert temp == ["B"]
+
+
+def test_gather_enriched_all_offices_failing(monkeypatch, gather_pool) -> None:
+    def search(office_id, query, *, use_cache=True):
+        if office_id == "B":
+            raise RuntimeError("boom")
+        raise CwmsToolsError.of(ErrorCode.NOT_FOUND, "x")
+
+    monkeypatch.setattr(locations, "search", search)
+    rows, reasons, temp = places._gather_enriched(
+        ["A", "B", "C"], "q", use_cache=True, reraise_single=False
+    )
+    assert rows == []
+    assert reasons == ["A: not_found", "B: internal_error (RuntimeError)", "C: not_found"]
+    assert temp == []
+
+
+def test_gather_enriched_single_office_reraises(monkeypatch, gather_pool) -> None:
+    def search(office_id, query, *, use_cache=True):
+        raise CwmsToolsError.of(ErrorCode.NOT_FOUND, "x")
+
+    monkeypatch.setattr(locations, "search", search)
+    with pytest.raises(CwmsToolsError):
+        places._gather_enriched(["A"], "q", use_cache=True, reraise_single=True)
+
+
+def test_gather_enriched_deadline_exhausted_mid_fanout(monkeypatch, gather_pool) -> None:
+    import time
+
+    from cwms_tools.core import deadline
+
+    gather_pool(1)  # serial, so later offices are still queued when the budget lapses
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.2")
+    ran: list[str] = []
+
+    def search(office_id, query, *, use_cache=True):
+        ran.append(office_id)
+        time.sleep(0.4)
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    with deadline.scope():
+        rows, reasons, temp = places._gather_enriched(
+            ["A", "B", "C"], "q", use_cache=True, reraise_single=False
+        )
+    assert ran == ["A"]
+    assert [r["office_id"] for r in rows] == ["A"]
+    assert reasons == ["B: upstream_error", "C: upstream_error"]
+    assert temp == ["B", "C"]
+
+
+def test_gather_enriched_single_worker_matches_concurrent_output(monkeypatch, gather_pool) -> None:
+    def search(office_id, query, *, use_cache=True):
+        if office_id == "B":
+            raise CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "x", temporary=True)
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    offices_ = ["A", "B", "C", "D"]
+    gather_pool(1)
+    serial = places._gather_enriched(offices_, "q", use_cache=True, reraise_single=False)
+    gather_pool(4)
+    parallel = places._gather_enriched(offices_, "q", use_cache=True, reraise_single=False)
+    assert serial == parallel
