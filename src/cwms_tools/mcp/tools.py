@@ -227,7 +227,7 @@ def register_place_tools(mcp: FastMCP) -> None:
             "`nearby_non_matching_count` (rows unresolved by a failed sibling lookup, "
             "see `sibling_lookup_failed` in `partial_reasons`, may be in neither); if all "
             "matches drop and no office read publishes it, may add "
-            " `parameter_suggestions`.",
+            "`parameter_suggestions`.",
         ] = None,
         limit: Annotated[
             int,
