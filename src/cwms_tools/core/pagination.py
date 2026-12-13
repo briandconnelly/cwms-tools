@@ -13,7 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from typing import Any, cast
+from typing import Any
 
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
 
@@ -148,7 +148,7 @@ def coerce_offices(cursor: dict[str, Any]) -> list[str]:
             "cursor office set is malformed",
             offending_value="<malformed offices payload>",
         )
-    return cast("list[str]", list(offices))
+    return list(offices)
 
 
 __all__ = [

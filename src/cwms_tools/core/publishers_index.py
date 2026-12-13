@@ -11,7 +11,7 @@ which were skipped.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from typing import Any
+from typing import Any, cast
 
 from cwms_tools.core import catalog, concurrency, publishers
 from cwms_tools.core import offices as offices_mod
@@ -111,7 +111,7 @@ def publishers_for_parameter(
         }
         for pub, locs in by_publisher.items()
     ]
-    publisher_rows.sort(key=lambda r: (-r["rank"], r["publisher"]))
+    publisher_rows.sort(key=lambda r: (-cast("int", r["rank"]), str(r["publisher"])))
 
     repair = _repair_hint(
         parameter, explicit=offices is not None, skipped=skipped, curated_uncached=curated_uncached

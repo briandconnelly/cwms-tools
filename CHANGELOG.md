@@ -7,7 +7,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
+  on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
+- Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
+  schemas, results, and error envelopes are unchanged; the serialized `tools/list` is
+  byte-identical.
+- The capability `fingerprint` changes: it hashes the verified FastMCP baseline, now
+  4.2.9, and two newly recorded verified capabilities (`protocol_eras`,
+  `subscriptions_listen_disabled`). Re-pin any cached fingerprint.
+- On `2026-07-28` connections the server keeps advertising no `listChanged` or
+  `resources.subscribe` and answers `subscriptions/listen` with `-32601`, as it did on
+  4.0.11. FastMCP 4.2.5+ serves listen streams by default; this server's catalog is
+  static, so `build_server()` removes the listen handler from its own server; the
+  process-global FastMCP setting and other servers in the process are untouched.
+
+### Added
+
+- Tests that both MCP protocol eras (`2026-07-28` and `2025-11-25`) serve the same
+  tools, resources, instructions, results and error shapes, in memory and through
+  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out does
+  not reach other FastMCP servers in the process.
+
+## [0.11.0] - 2026-12-13
+
+### Changed
+
+- **Breaking (response contract):** `level_lookup_status` no longer has `unavailable`; it
+  was three outcomes in one (#221). Migrate `unavailable` to `no_levels` (the listing
+  succeeded, nothing resolved and no read failed upstream; retrying will not change it)
+  or `lookup_failed` (the listing failed, or nothing resolved and at least one level
+  read failed, even beside non-numeric levels). `level_lookup_temporary` and, on each
+  `fetch_failed` entry, `temporary` report the upstream error's flag: a retry may help
+  only when it is true (a 404 is permanent). New value
+  `partial`: some applicable levels did not resolve. New field `thresholds_unresolved`
+  (`[{level_id, reason[, temporary]}]`, reason `fetch_failed`, `malformed_row` or `no_numeric_value`)
+  on `cwms_get_value` / `value get`, in both detail modes. Existing values
+  (`skipped`, `computed`, `timed_out`) are unchanged.
+
 ### Fixed
+
+- `window_hours` is now validated on `cwms_get_value`, `cwms_get_profile`, `value get` and
+  `value profile`: an integer from 1 to 8784 (366 days). Zero, negative and
+  oversized values (previously a null `ok: true` result or an `OverflowError` traceback)
+  return a structured `invalid_field` naming `window_hours`, before any upstream call (#223).
+  Wrong-typed input (`1.5`, `abc`) is still rejected by the CLI/MCP framework before the
+  tool runs, as for every other argument. The range is in the `schema` output
+  (`minimum`/`maximum`). Direct core callers must pass a whole number of hours.
+  `cwms_get_profile` previously reported `window_hours <= 0` as `usage_error`; it is now
+  `invalid_field` like `get_value`.
+- A latest-value read that hit the upstream page cap (300 000 points) no longer reports the last
+  point before the cut as the latest value, and never classifies it. The newest period is
+  re-read as a short tail anchored at the original end (about three sample intervals, at
+  least 1 h, then a twelfth of that); if no complete tail holds a value the call returns a
+  temporary `upstream_error` (per-sensor `error` in `cwms_get_profile`) (#240).
+- `with_status` no longer reports a reassuring class when a threshold failed to resolve
+  (#221). If a level read fails (or a level has no numeric value) while others
+  resolve, the result is `status_class: unknown` with `level_lookup_status: partial`,
+  the resolved thresholds still carry their relations and deltas, and
+  `thresholds_unresolved` names the rest. Previously a failed flood-pool read beside a
+  passing lower threshold could yield `nominal` + `computed`.
+
+- `with_status` threshold lookups are now single-flight and run under the worker ceiling
+  (#238, completing #220). Repeated or concurrent calls for the same
+  `(office, location, parameter, unit, instant)` share one raw lookup instead of
+  starting one thread each (each caller still classifies its own observation); all
+  upstream requests, including those background lookups, share the
+  `CWMS_TOOLS_WORKERS` permit pool; at most 4 distinct lookups run at once (more
+  return `timed_out` immediately); and a shared lookup runs under its own deadline.
+- History summary and latest-point selection now order points by parsed instant instead of
+  comparing timestamp strings (#230), so mixed-precision (`...:00Z` vs `...:00.500Z`) or
+  mixed-offset timestamps no longer misorder `first`/`last`/`delta` or the latest value.
+  Points with unparseable timestamps are never chosen; of identical instants the
+  last-listed wins.
+- Upstream requests are now bounded (#220, transport part): default connect (5 s) and
+  read (30 s) timeouts, a retry policy owned by cwms-tools (up to 3 retries on
+  429/502/503/504 and connection errors, capped backoff, `Retry-After` honored
+  but never slept past the budget), and a 60 s per-tool-call deadline that also
+  bounds slow-drip bodies and executor queue time. Exhaustion returns a
+  temporary `upstream_error` with `retry_after_ms`. Override with
+  `CWMS_TOOLS_CONNECT_TIMEOUT`, `CWMS_TOOLS_READ_TIMEOUT` and `CWMS_TOOLS_DEADLINE`
+  (ignored under `--isolated`; shown by `config show --resolved`). A 5xx
+  `upstream_error` now carries `retry_after_ms` when the server sent `Retry-After`.
+  A watchdog also cuts off slowly trickled status/header/chunk lines at the deadline. `Retry-After` values are capped at one day when parsed. The `with_status` threshold
+  wait honors the overall deadline.
 
 - `--isolated` now ignores `CWMS_TOOLS_WORKERS` and `CWMS_TOOLS_CACHE_DIR` as
   documented (worker count is resolved lazily, after flags are parsed). `--isolated`
@@ -1260,7 +1344,8 @@ as both a [FastMCP 3](https://gofastmcp.com/) server and a
   ~68 offices) in v0.1.0; `cwms_publishers_for_parameter` answers
   from cached + bounded-fetch offices only.
 
-[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.7.0...v0.8.0

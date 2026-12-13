@@ -6,6 +6,8 @@ Wraps `cwms.api.init_session` with our own defaults:
   attribute traffic;
 - right-sized connection pool (`max(2 * max_workers(), 16)`) so we don't advertise
   more concurrency than `core/concurrency.py` will actually use;
+- bounded transport (`core/transport.py`): default connect/read timeouts, an owned retry
+  policy, and the per-call deadline, replacing cwms-python's untimed `Retry(total=6)` adapter;
 - normalized API root (env override + trailing slash).
 
 The session is a process-global singleton inside `cwms-python`; we expose a
@@ -24,6 +26,7 @@ from typing import TYPE_CHECKING
 import cwms
 
 from cwms_tools.core.concurrency import max_workers
+from cwms_tools.core.transport import mount_bounded
 
 if TYPE_CHECKING:
     from requests import Session
@@ -118,6 +121,7 @@ def configure_session(config: SessionConfig | None = None) -> SessionConfig:
         api_root=resolved.api_root,
         pool_connections=resolved.pool_connections,
     )
+    mount_bounded(session, pool_size=resolved.pool_connections)
     session.headers["User-Agent"] = resolved.user_agent
     if resolved.operator_email:
         session.headers["From"] = resolved.operator_email

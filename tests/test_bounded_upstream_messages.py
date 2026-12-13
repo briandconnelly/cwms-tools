@@ -183,7 +183,7 @@ def test_project_failure_message_is_bounded_and_keeps_cause(configured, monkeypa
 
 # --------------------------------------------------------------------------
 # Levels: listing, single read, seasonal workaround. `core.values` swallows
-# these into `thresholds_status: unavailable`, so they never reach a surface
+# these into `level_lookup_status` (`lookup_failed`/`partial`), so they never reach a surface
 # today — pin the core message so a future caller can't leak them either.
 # --------------------------------------------------------------------------
 
