@@ -1,13 +1,61 @@
 """Dependency-free timestamp helpers shared by `values` and `timeseries`.
 
-Kept free of other `cwms_tools` imports so both modules can use it without an
-import cycle (`values` imports `timeseries`).
+Imports only `core.errors` among `cwms_tools` modules so both consumers can use it
+without an import cycle (`values` imports `timeseries`).
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+
+#: Longest supported look-back for latest-value reads: 366 days.
+MAX_WINDOW_HOURS = 8784
+
+
+def _invalid_window(value: Any) -> CwmsToolsError:
+    return CwmsToolsError.of(
+        ErrorCode.INVALID_FIELD,
+        f"window_hours must be an integer from 1 to {MAX_WINDOW_HOURS}.",
+        field="window_hours",
+        value=value if isinstance(value, (int, float, str)) else str(value),
+        reason=(
+            f"Pass a look-back of 1 to {MAX_WINDOW_HOURS} hours (366 days), e.g. "
+            "window_hours=24. For longer spans use get_history with begin/end."
+        ),
+    )
+
+
+def validate_window_hours(hours: Any) -> int:
+    """The look-back in whole hours, or `invalid_field` naming `window_hours`.
+
+    Call on the RAW integer before any `timedelta(hours=...)` construction: a huge
+    value overflows `timedelta`, and zero/negative windows read nothing.
+    """
+    if isinstance(hours, bool) or not isinstance(hours, int):
+        raise _invalid_window(hours)
+    if not 1 <= hours <= MAX_WINDOW_HOURS:
+        raise _invalid_window(hours)
+    return hours
+
+
+def window_from_hours(hours: Any) -> timedelta:
+    """Validate `hours` (see `validate_window_hours`), then build the look-back."""
+    return timedelta(hours=validate_window_hours(hours))
+
+
+def require_window_span(window: timedelta) -> timedelta:
+    """Validate a look-back `timedelta` for direct core callers.
+
+    Same bounds as `validate_window_hours`: a whole number of hours, 1 to 8784.
+    (Every internal caller builds the window from an integer hour count.)
+    """
+    hours = window.total_seconds() / 3600
+    if hours != int(hours) or not 1 <= hours <= MAX_WINDOW_HOURS:
+        raise _invalid_window(int(hours) if hours == int(hours) else hours)
+    return window
 
 
 def parse_point_timestamp(point: dict[str, Any]) -> datetime | None:

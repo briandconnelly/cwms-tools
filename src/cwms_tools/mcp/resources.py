@@ -108,7 +108,7 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     ],
     # Per-sensor read failures degrade into the profile rows' `error` field
     # rather than failing the call, so only catalog-level failures (plus the
-    # up-front window_hours validation) surface here. An empty profile under a
+    # up-front window_hours validation, `invalid_field`) surface here. An empty profile under a
     # parent id absent from the catalog is `not_found` (#163).
     "cwms_get_profile": [
         "ghost_office",
@@ -116,7 +116,6 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
         "not_found",
         "rate_limited",
         "upstream_error",
-        "usage_error",
     ],
     # Per-office failures are absorbed into coverage.offices_error_skipped rather
     # than failing the call, so this tool returns a result (with coverage) instead

@@ -845,7 +845,7 @@ def test_get_profile_rejects_non_positive_window(configured, hours) -> None:
 
     with pytest.raises(CwmsToolsError) as exc:
         values.get_profile("NWDP", "GWLW_S1", "Temp-Water", window=timedelta(hours=hours))
-    assert exc.value.envelope.code == ErrorCode.USAGE_ERROR
+    assert exc.value.envelope.code == ErrorCode.INVALID_FIELD
     details = exc.value.envelope.details
     assert details is not None
     assert details.field == "window_hours"

@@ -131,10 +131,6 @@ PROVOCATIONS[("cwms_browse_region", "usage_error")] = (
     {"office": "SWT", "south": 1.0},  # partial bbox
     None,
 )
-PROVOCATIONS[("cwms_get_profile", "usage_error")] = (
-    {**GOOD_ARGS["cwms_get_profile"], "window_hours": -1},  # negative look-back window
-    None,
-)
 DIRECTORY = [{"office-id": "SWT", "long-name": "Tulsa District", "type": "DIS"}]
 
 

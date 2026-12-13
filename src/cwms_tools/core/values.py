@@ -97,6 +97,7 @@ def get_value(
     `status_budget_seconds` (default 8 s) caps how long the threshold
     lookup may run when classification is requested.
     """
+    timeutil.require_window_span(window)
     office = offices.require_known_office(office)
     tsid = timeseries.require_canonical_ts_id(office, location, parameter)
     parts = publishers.parse_ts_id(tsid)
@@ -169,14 +170,7 @@ def get_profile(
     round-trip instead of one call per depth, with no need to decode the
     cryptic `D<n>,0ft` tag.
     """
-    if window <= timedelta(0):
-        raise CwmsToolsError.of(
-            ErrorCode.USAGE_ERROR,
-            "window_hours must be a positive number of hours.",
-            field="window_hours",
-            value=int(window.total_seconds() // 3600),
-            reason="Pass a positive look-back window, e.g. window_hours=24.",
-        )
+    timeutil.require_window_span(window)
     office = offices.require_known_office(office)
     # `enrich_locations(like=...)` still fetches the full per-office locations
     # catalog (cached) and filters it client-side, but the `like` scopes the
