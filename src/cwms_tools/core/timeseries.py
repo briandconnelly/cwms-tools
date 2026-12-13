@@ -92,7 +92,7 @@ _INTERVAL_UNITS = {
     "Month": timedelta(days=31),
     "Year": timedelta(days=366),
 }
-_INTERVAL_RE = re.compile(r"^~?(\d+)(Second|Minute|Hour|Day|Week|Month|Year)s?")
+_INTERVAL_RE = re.compile(r"~?(\d{1,6})(Second|Minute|Hour|Day|Week|Month|Year)s?(?:Local)?")
 
 
 def _interval_span(ts_id: str) -> timedelta | None:
@@ -101,10 +101,14 @@ def _interval_span(ts_id: str) -> timedelta | None:
     parts = publishers.parse_ts_id(ts_id)
     if parts is None:
         return None
-    match = _INTERVAL_RE.match(parts.interval)
+    match = _INTERVAL_RE.fullmatch(parts.interval)
     if match is None:
         return None
-    span = int(match.group(1)) * _INTERVAL_UNITS[match.group(2)]
+    try:
+        span = int(match.group(1)) * _INTERVAL_UNITS[match.group(2)]
+        _ = 3 * span  # the tail sizing multiplies by 3; reject if unrepresentable
+    except OverflowError:
+        return None
     return span if span > timedelta(0) else None
 
 

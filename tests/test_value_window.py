@@ -291,17 +291,16 @@ def test_empty_tail_is_a_structured_error_not_a_stale_value(configured, small_ca
 
 
 def test_tail_is_never_longer_than_the_original_window(configured, small_cap) -> None:
+    """fetch_latest itself clamps the 1 h tail floor to a sub-hour window."""
     upstream = Upstream([(timedelta(minutes=5), 9.0)])
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
-        _arm(mocked, upstream)
-        values.get_value(
-            "SWT", "FOSS", "Elev", window=timedelta(minutes=45)
-        )  # shorter than the 1 h tail floor
-    long_begin, long_end = upstream.requests[0]
-    tail_begin, tail_end = upstream.requests[1]
+        mocked.add_callback(responses.GET, TS_URL, callback=upstream)
+        out = timeseries.fetch_latest(TS_ID, office="SWT", window=timedelta(minutes=45))
+    assert out["latest"]["value"] == 9.0
+    (long_begin, long_end), (tail_begin, tail_end) = upstream.requests
     assert tail_begin >= long_begin
-    assert tail_end - tail_begin <= long_end - long_begin
     assert tail_end == long_end
+    assert tail_end - tail_begin <= timedelta(minutes=45)
 
 
 def test_exhausted_deadline_stops_tail_rereads(configured, small_cap, monkeypatch) -> None:
@@ -442,3 +441,102 @@ def test_truncation_error_parity(configured, small_cap) -> None:
         assert cli_err[key] == payload["error"][key]
     assert cli_err["details"] == payload["error"]["details"]
     assert cli_err["code"] == "upstream_error"
+
+
+@pytest.mark.parametrize("span", [timedelta(minutes=30), timedelta(hours=1, minutes=30)])
+def test_core_rejects_sub_hour_and_fractional_spans(span) -> None:
+    with pytest.raises(CwmsToolsError) as exc:
+        timeutil.require_window_span(span)
+    assert exc.value.envelope.code is ErrorCode.INVALID_FIELD
+
+
+def test_core_get_value_rejects_sub_hour_window_without_upstream(configured) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        with pytest.raises(CwmsToolsError):
+            values.get_value("SWT", "FOSS", "Elev", window=timedelta(minutes=30))
+        assert len(mocked.calls) == 0
+
+
+@pytest.mark.parametrize(
+    ("interval", "expected"),
+    [
+        ("15Minutes", timedelta(minutes=15)),
+        ("~1Day", timedelta(days=1)),
+        ("1DayLocal", timedelta(days=1)),
+        ("1Month", timedelta(days=31)),
+        ("0", None),
+        ("1000000000Days", None),
+        ("99999999999999Years", None),
+        ("1Hourx", None),
+        ("x1Hour", None),
+        ("0Hours", None),
+        ("", None),
+    ],
+)
+def test_interval_span_parsing(interval, expected) -> None:
+    assert timeseries._interval_span(f"X.Elev.Inst.{interval}.0.Best") == expected
+
+
+@pytest.mark.parametrize("interval", ["1000000000Days", "99999999999Years", "bogus"])
+def test_unrepresentable_interval_falls_back_to_one_hour_tail(interval) -> None:
+    tails = timeseries._tail_windows(f"X.Elev.Inst.{interval}.0.Best", timedelta(hours=24))
+    assert tails[0] == timedelta(hours=1)
+
+
+# --------------------------------------------------------------------------
+# Wrong-typed window_hours: pinned framework behaviour (no envelope, no upstream)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["1.5", "abc"])
+@pytest.mark.parametrize("argv", [CLI_VALUE, CLI_PROFILE], ids=["value", "profile"])
+def test_cli_wrong_typed_window_is_a_framework_error(configured, argv, value) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        res = runner.invoke(app, [*argv, "--window-hours", value])
+        assert len(mocked.calls) == 0
+    assert res.exit_code == 2
+    assert "Invalid value" in (res.stdout + (res.stderr or ""))
+
+
+@pytest.mark.parametrize("value", [1.5, "abc"])
+@pytest.mark.parametrize(
+    ("tool", "base"), [("cwms_get_value", MCP_VALUE), ("cwms_get_profile", MCP_PROFILE)]
+)
+def test_mcp_wrong_typed_window_is_a_framework_error(configured, tool, base, value) -> None:
+    server = build_server()
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        with pytest.raises(Exception, match="window_hours"):
+            asyncio.run(server.call_tool(tool, arguments={**base, "window_hours": value}))
+        assert len(mocked.calls) == 0
+
+
+@pytest.mark.parametrize("value", [True, "24"])
+def test_mcp_lax_coercion_lets_bool_and_numeric_string_through(configured, value) -> None:
+    """Pins FastMCP's lax int coercion: `true` becomes 1 and "24" becomes 24, and both
+    reach the upstream (same as every other int argument, e.g. `limit`)."""
+    server = build_server()
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        asyncio.run(
+            server.call_tool("cwms_get_value", arguments={**MCP_VALUE, "window_hours": value})
+        )
+        assert len(mocked.calls) > 0
+
+
+def test_schema_exposes_window_hours_bounds() -> None:
+    res = runner.invoke(app, ["schema"])
+    assert res.exit_code == 0, res.stdout
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("name") == "--window-hours":
+                found.append(node)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(json.loads(res.stdout))
+    assert len(found) == 2
+    assert all(o["minimum"] == 1 and o["maximum"] == 8784 for o in found)

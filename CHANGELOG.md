@@ -24,9 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `window_hours` is now validated on `cwms_get_value`, `cwms_get_profile`, `value get` and
-  `value profile`: an integer from 1 to 8784 (366 days). Zero, negative, non-integer and
+  `value profile`: an integer from 1 to 8784 (366 days). Zero, negative and
   oversized values (previously a null `ok: true` result or an `OverflowError` traceback)
   return a structured `invalid_field` naming `window_hours`, before any upstream call (#223).
+  Wrong-typed input (`1.5`, `abc`) is still rejected by the CLI/MCP framework before the
+  tool runs, as for every other argument. The range is in the `schema` output
+  (`minimum`/`maximum`). Direct core callers must pass a whole number of hours.
   `cwms_get_profile` previously reported `window_hours <= 0` as `usage_error`; it is now
   `invalid_field` like `get_value`.
 - A latest-value read that hit the upstream page cap (300 000 points) no longer reports the last

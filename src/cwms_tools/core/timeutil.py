@@ -47,9 +47,14 @@ def window_from_hours(hours: Any) -> timedelta:
 
 
 def require_window_span(window: timedelta) -> timedelta:
-    """Validate a look-back `timedelta` for direct core callers (same bounds)."""
-    if not timedelta(0) < window <= timedelta(hours=MAX_WINDOW_HOURS):
-        raise _invalid_window(int(window.total_seconds() // 3600))
+    """Validate a look-back `timedelta` for direct core callers.
+
+    Same bounds as `validate_window_hours`: a whole number of hours, 1 to 8784.
+    (Every internal caller builds the window from an integer hour count.)
+    """
+    hours = window.total_seconds() / 3600
+    if hours != int(hours) or not 1 <= hours <= MAX_WINDOW_HOURS:
+        raise _invalid_window(int(hours) if hours == int(hours) else hours)
     return window
 
 
