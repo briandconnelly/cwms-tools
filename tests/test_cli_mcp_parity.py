@@ -840,3 +840,36 @@ def test_search_places_parameter_suggestions_parity_real_producer(
     assert cli_data == mcp_data
     assert cli_data.get("parameter_suggestions") == suggestions
     assert ("parameter_suggestions" in cli_data) is (suggestions is not None)
+
+
+@pytest.mark.parametrize("parameter", [None, "Temp-Water"])
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_search_places_sibling_lookup_failure_parity_real_producer(
+    detail: str, parameter: str | None, configured, monkeypatch
+) -> None:
+    """#224: a failed whole-office sibling read gives the same partial payload on
+    both surfaces, with the exact reason and no non-match count for the row."""
+    rows = copy.deepcopy(_KIND_ROWS)
+    barren = [r for r in rows if r["name"] == "CHOU-Lock"]
+
+    def fake(office, *, like=None, use_cache=True, **_):
+        if like is None:
+            raise RuntimeError("secret CDA detail")
+        return copy.deepcopy(barren)
+
+    monkeypatch.setattr(places.catalog, "enrich_locations", fake)
+    cli_args = ["place", "search", "CHOU", "-o", "SWT", "--detail", detail]
+    mcp_args: dict[str, Any] = {"query": "CHOU", "office": "SWT", "detail": detail}
+    if parameter:
+        cli_args += ["--parameter", parameter]
+        mcp_args["parameter"] = parameter
+    cli_data = _cli_data(SEARCH, cli_args)
+    mcp_data = _mcp_data("cwms_search_places", mcp_args)
+    assert cli_data == mcp_data
+    assert cli_data["partial"] is True
+    assert cli_data["partial_reasons"] == [
+        "SWT: sibling_lookup_failed (internal_error: RuntimeError)"
+    ]
+    if parameter:
+        assert cli_data["nearby_non_matching_count"] == 0
+    assert "secret" not in json.dumps(cli_data)

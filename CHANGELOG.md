@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cwms_search_places` no longer hides a failed whole-office sibling lookup (#224). The
+  failure is reported once per office in `partial_reasons` as
+  `<office>: sibling_lookup_failed (<code>)` (unexpected errors as
+  `internal_error: <ExcType>`, never the message text) with `partial: true`, on both the
+  `parameter` path and the `data_at` discovery path. Barren rows whose lookup was unresolved are
+  no longer counted in `nearby_non_matching_count`. The `scope_note`, CLI/MCP parameter
+  help, and `nearby_non_matching_count` description now say this (the capability
+  fingerprint may change if it hashes tool descriptions).
+
 - `cwms_browse_region` / `region browse` now validate `state` before any upstream call:
   an unknown code is `invalid_field` (as in search), and a lowercase code is normalized
   once and used for the filter, the cursor request hash, and the `state` echo (#229).

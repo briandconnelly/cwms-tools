@@ -152,6 +152,14 @@ def search_places(
     response adds `parameter_suggestions`: similar published codes, advisory
     only (#97). It changes neither `repair_hint`, `scope_note` nor `partial`:
     the code may still be published in an office a later hop searches.
+    `nearby_non_matching_count` counts confirmed non-matches only (#224): when
+    the whole-office read used for sibling discovery fails, that office is
+    reported once as `"<office>: sibling_lookup_failed (<code>)"` in
+    `partial_reasons` (`<code>` is the ErrorCode value, or
+    `internal_error: <ExcType>` for an unexpected error, never its message) with
+    `partial: true`, on the `parameter` path and the no-parameter `data_at`
+    path alike; unresolved barren rows there can be absent from both `results`
+    and the count.
 
     `limit` caps the number of results returned (default 50). Broad
     searches can return hundreds of rows on a big office; the cap
@@ -209,11 +217,17 @@ def search_places(
     partial_reasons.extend(gather_reasons)
     partial_reasons.extend(_enrichment_reasons(gathered))
     observed: dict[str, set[str]] = {}
+    sibling_failures: dict[str, str] = {}
     enriched, filtered_out = _apply_parameter_filter(
         gathered,
         parameter,
         use_cache=use_cache,
         observed=observed,
+        failed=sibling_failures,
+    )
+    partial_reasons.extend(
+        f"{office_id}: sibling_lookup_failed ({cause})"
+        for office_id, cause in sibling_failures.items()
     )
     enriched.sort(key=lambda r: (-r["parameter_count"], r["office_id"], r["name"]))
     total_count = len(enriched)
@@ -379,8 +393,11 @@ _SCOPE_NOTE: dict[str, str] = {
     "reason": "searched_offices_only",
     "message": (
         "No match with data was returned for this query (and `parameter`, when "
-        "set) from this call's `offices_searched`; an office named in "
-        "`partial_reasons` failed and was not actually searched. Other CWMS "
+        "set) from this call's `offices_searched`. An office whose `partial_reasons` "
+        "entry reports a failed search was not actually searched; a "
+        "`sibling_lookup_failed` entry means the office was searched but its "
+        "co-located siblings could not be checked, so data may sit beside a "
+        "returned record. Other CWMS "
         "offices were not searched, so this does not show the place is absent "
         "from CWMS; keep results from earlier `repair_hint` hops. To widen, pass "
         "`office` explicitly: valid codes and region hints are at "
@@ -801,12 +818,29 @@ def _parameter_suggestions(
     return publishers.similar_parameters(parameter, vocabulary, expand_base=True) or None
 
 
+def _read_office_rows(
+    office_id: str, *, use_cache: bool
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Whole-office enriched read; `(rows, None)` or `([], cause)` on failure (#224).
+
+    `cause` is the ErrorCode value for an expected error, or
+    `internal_error: <ExcType>` for an unexpected one (no message text).
+    """
+    try:
+        return catalog.enrich_locations(office_id, use_cache=use_cache), None
+    except CwmsToolsError as err:
+        return [], err.envelope.code.value
+    except Exception as exc:  # unexpected: stay visible, never leak its text
+        return [], f"internal_error: {type(exc).__name__}"
+
+
 def _apply_parameter_filter(
     enriched: list[dict[str, Any]],
     parameter: str | None,
     *,
     use_cache: bool,
     observed: dict[str, set[str]] | None = None,
+    failed: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Compute `data_at` per row and apply the optional parameter filter.
 
@@ -814,7 +848,11 @@ def _apply_parameter_filter(
     parameter filter is set. `observed`, when given, is filled with the
     parameter codes of each office whose whole catalog was read successfully
     (a failed read is absent, not empty) — the vocabulary behind
-    `parameter_suggestions` (#97), at no extra catalog cost.
+    `parameter_suggestions` (#97), at no extra catalog cost. `failed`, when
+    given, is filled with `office -> cause` for each whole-office read that
+    failed (#224): rows whose sibling lookup was unresolved are neither
+    promoted, and barren rows are not counted as confirmed non-matches in
+    `dropped_count` (data-bearing non-matches still are).
 
     When `parameter` is set, also pulls in *co-located siblings publishing
     the parameter* from the broader (unfiltered) office catalog, even
@@ -830,18 +868,17 @@ def _apply_parameter_filter(
     for r in enriched:
         by_office.setdefault(r["office_id"], {})[r["name"]] = r
     broader_by_office: dict[str, dict[str, dict[str, Any]]] = {}
+    failed_offices: dict[str, str] = failed if failed is not None else {}
 
     def broader(office_id: str) -> dict[str, dict[str, Any]]:
         cached = broader_by_office.get(office_id)
         if cached is not None:
             return cached
-        try:
-            rows = catalog.enrich_locations(office_id, use_cache=use_cache)
-        except Exception:
-            rows = []
-        else:
-            if observed is not None:
-                observed[office_id] = {p for r in rows for p in r.get("parameters") or []}
+        rows, cause = _read_office_rows(office_id, use_cache=use_cache)
+        if cause is not None:
+            failed_offices[office_id] = cause
+        elif observed is not None:
+            observed[office_id] = {p for r in rows for p in r.get("parameters") or []}
         index = {r["name"]: r for r in rows}
         broader_by_office[office_id] = index
         return index
@@ -886,7 +923,9 @@ def _apply_parameter_filter(
             # as an explicit discovery hint alongside the promoted siblings.
             row["data_at"] = sorted(promoted_here)
             kept.append(row)
-        else:
+        elif row.get("parameter_count", 0) > 0 or row["office_id"] not in failed_offices:
+            # Data-bearing rows are never kept via siblings, so they stay confirmed
+            # non-matches; only a barren row in a failed office is unresolved (#224).
             dropped += 1
 
     _append_unique_promotions(kept, enriched, promoted_rows)
