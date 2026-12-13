@@ -252,7 +252,7 @@ def test_follower_wait_is_bounded_by_its_own_deadline(
     leader.join(JOIN_S)
     (timeout,) = _RecordingEvent.waits
     assert timeout is not None and timeout < 3600.0
-    assert 0.0 <= timeout <= budget
+    assert 0.0 <= timeout <= max(budget, 0.0)  # budget may be negative once expired
     if deadline_s == "30":
         assert timeout > 0.0
         assert result == [(["NWDM", "SWT"], False)]
