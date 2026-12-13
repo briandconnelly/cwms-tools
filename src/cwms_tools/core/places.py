@@ -790,12 +790,10 @@ def _gather_enriched(
             reasons.append(f"{office_id}: {err.envelope.code.value}")
             if err.envelope.temporary:
                 temporary_errored.append(office_id)
-        elif isinstance(err, Exception):  # unexpected — keep the fan-out alive but visible
+        else:  # unexpected — keep the fan-out alive but visible
             if single:
                 raise err
             reasons.append(f"{office_id}: internal_error ({type(err).__name__})")
-        else:  # KeyboardInterrupt / SystemExit: never swallow
-            raise err
     return merged, reasons, temporary_errored
 
 

@@ -168,17 +168,27 @@ def test_second_shutdown_waits_for_running_work(fresh_executor: None) -> None:
 _T = 10  # generous wait for events/barriers: only a real hang reaches it
 
 
+def _drop_pool() -> None:
+    """Abandon the pool without joining it, so a deadlock regression fails by its own
+    timeout instead of hanging fixture teardown in `shutdown(wait=True)`."""
+    concurrency.shutdown(wait=False)
+    with concurrency._lock:
+        concurrency._state["executor"] = None
+        concurrency._slots[0] = None
+        concurrency._closed[0] = False
+
+
 @pytest.fixture
 def fresh_pool(monkeypatch: pytest.MonkeyPatch):
     """A clean module state per test; `CWMS_TOOLS_WORKERS` set via the returned fn."""
-    concurrency._reset_for_tests()
+    _drop_pool()
 
     def configure(workers: int) -> None:
         monkeypatch.setenv("CWMS_TOOLS_WORKERS", str(workers))
-        concurrency._reset_for_tests()
+        _drop_pool()
 
     yield configure
-    concurrency._reset_for_tests()
+    _drop_pool()
 
 
 def test_map_bounded_empty() -> None:
@@ -268,54 +278,156 @@ def test_map_bounded_runs_items_concurrently(fresh_pool) -> None:
     assert [r.unwrap() for r in out] == [0, 1, 2]
 
 
-def test_map_bounded_peak_concurrency_bounded_across_saturated_callers(fresh_pool) -> None:
+def test_map_bounded_peak_concurrency_is_bounded_and_overlaps_across_callers(
+    fresh_pool,
+) -> None:
     workers = 4
     fresh_pool(workers)
+    entered = threading.Barrier(workers, timeout=_T)  # one outer caller per worker
+    first_items = threading.Barrier(workers, timeout=_T)
     lock = threading.Lock()
     live = [0]
     peak = [0]
+    calls: list[tuple[int, int]] = []
 
-    def fn(_i: int) -> None:
-        with lock:
-            live[0] += 1
-            peak[0] = max(peak[0], live[0])
-        time.sleep(0.005)
-        with lock:
-            live[0] -= 1
+    def outer(k: int) -> list[int]:
+        entered.wait()  # all workers are now occupied by callers
 
-    # Several simultaneous callers, each itself running on the shared executor
-    # (as MCP handlers do), each asking for more parallelism than exists.
-    callers = [
-        concurrency.submit(lambda: concurrency.map_bounded(fn, range(20), max_parallel=99))
-        for _ in range(workers)
-    ]
+        def fn(i: int) -> int:
+            with lock:
+                calls.append((k, i))
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            if i == 0:
+                first_items.wait()  # proves the four callers really overlap
+            time.sleep(0.002)
+            with lock:
+                live[0] -= 1
+            return i
+
+        out = concurrency.map_bounded(fn, range(20), max_parallel=99)
+        return [r.unwrap() for r in out]
+
+    callers = [concurrency.submit(outer, k) for k in range(workers)]
     for c in callers:
-        assert len(c.result(timeout=30)) == 20
-    assert peak[0] <= workers
+        assert c.result(timeout=30) == list(range(20))
+    assert sorted(calls) == [(k, i) for k in range(workers) for i in range(20)]  # exactly once
+    assert peak[0] == workers  # lower bound (overlap) and upper bound (process-bounded)
 
 
 def test_map_bounded_no_deadlock_when_caller_is_on_single_worker_pool(fresh_pool) -> None:
     fresh_pool(1)
     threads: set[int] = set()
+    calls: list[int] = []
 
     def fn(i: int) -> int:
         threads.add(threading.get_ident())
+        calls.append(i)
         return i
 
     outer = concurrency.submit(lambda: concurrency.map_bounded(fn, range(5), max_parallel=5))
     out = outer.result(timeout=_T)  # a deadlock fails here instead of hanging
     assert [r.unwrap() for r in out] == list(range(5))
+    assert sorted(calls) == list(range(5))
     assert len(threads) == 1  # degraded to serial in the calling worker
 
 
 def test_map_bounded_no_deadlock_when_pool_is_saturated_by_callers(fresh_pool) -> None:
-    fresh_pool(2)
-    outers = [
-        concurrency.submit(lambda: concurrency.map_bounded(lambda i: i, range(6), max_parallel=6))
-        for _ in range(4)
-    ]
+    workers = 2
+    fresh_pool(workers)
+    entered = threading.Barrier(workers, timeout=_T)
+    calls: list[tuple[int, int]] = []
+
+    def outer(k: int) -> list[int]:
+        entered.wait()  # every pool thread is a caller; no helper can ever start
+
+        def fn(i: int) -> int:
+            calls.append((k, i))
+            return i
+
+        return [r.unwrap() for r in concurrency.map_bounded(fn, range(6), max_parallel=6)]
+
+    outers = [concurrency.submit(outer, k) for k in range(workers)]
     for o in outers:
-        assert [r.unwrap() for r in o.result(timeout=_T)] == list(range(6))
+        assert o.result(timeout=_T) == list(range(6))
+    assert sorted(calls) == [(k, i) for k in range(workers) for i in range(6)]
+
+
+def test_map_bounded_keyboard_interrupt_stops_claims_single_worker(fresh_pool) -> None:
+    fresh_pool(1)
+    called: list[str] = []
+
+    def fn(x: str) -> str:
+        called.append(x)
+        if x == "A":
+            raise KeyboardInterrupt
+        return x
+
+    with pytest.raises(KeyboardInterrupt):
+        concurrency.map_bounded(fn, ["A", "B", "C"])
+    assert called == ["A"]
+
+
+def test_map_bounded_system_exit_in_helper_stops_claims_and_reraises_in_caller(
+    fresh_pool,
+) -> None:
+    fresh_pool(4)
+    caller = threading.get_ident()
+    both_claimed = threading.Barrier(2, timeout=_T)
+    helper_raised = threading.Event()
+    called: list[int] = []
+
+    def fn(i: int) -> int:
+        called.append(i)
+        both_claimed.wait()  # caller and helper each hold one item
+        if threading.get_ident() == caller:
+            helper_raised.wait(_T)  # the caller's item finishes only after the helper raised
+            return i
+        helper_raised.set()
+        raise SystemExit(3)
+
+    with pytest.raises(SystemExit) as exc:
+        concurrency.map_bounded(fn, range(6), max_parallel=2)
+    assert exc.value.code == 3
+    assert len(called) == 2  # nothing claimed after the helper raised
+
+
+def test_map_bounded_late_helper_retains_nothing(fresh_pool) -> None:
+    import gc
+    import weakref
+
+    fresh_pool(2)
+    release = threading.Event()
+    both_blocked = threading.Barrier(3, timeout=_T)
+
+    def blocker() -> None:
+        both_blocked.wait()
+        release.wait(_T)
+
+    blockers = [concurrency.submit(blocker) for _ in range(2)]
+    both_blocked.wait()  # pool saturated: any helper submitted now stays queued
+
+    class Big:
+        pass
+
+    refs: list[weakref.ref[Big]] = []
+
+    def fn(item: Big) -> Big:
+        out = Big()
+        refs.append(weakref.ref(out))
+        return out
+
+    items = [Big() for _ in range(5)]
+    refs.extend(weakref.ref(i) for i in items)
+    concurrency.map_bounded(fn, items, max_parallel=2)  # caller finishes it all itself
+    del items
+    gc.collect()
+    try:
+        assert all(r() is None for r in refs), "queued helper keeps work/results alive"
+    finally:
+        release.set()
+        for b in blockers:
+            b.result(timeout=_T)
 
 
 def test_map_bounded_deadline_expiry_skips_queued_items(fresh_pool, monkeypatch) -> None:
