@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 from typing import Any
 
@@ -204,21 +205,148 @@ def test_follower_timeout_takes_degraded_path_and_leaves_cooldown(
     assert cooldown.writes == 0
 
 
+class _RecordingEvent(threading.Event):
+    waits: list[float | None] = []  # noqa: RUF012
+
+    def wait(self, timeout: float | None = None) -> bool:
+        type(self).waits.append(timeout)
+        return super().wait(timeout)
+
+
+@pytest.mark.parametrize("deadline_s", ["30", "0.0001"])
 def test_follower_wait_is_bounded_by_its_own_deadline(
-    configured, validating_directory, cooldown, monkeypatch
+    configured, validating_directory, cooldown, monkeypatch, deadline_s
 ) -> None:
+    """The follower's flight wait is positive-bounded by its remaining deadline
+    (and 0 once that has expired), never the 3600 s ceiling."""
+
+    class RecordingFlight(offices._Flight):
+        def __init__(self) -> None:
+            super().__init__()
+            self.done = _RecordingEvent()
+
+    _RecordingEvent.waits = []
     up = Upstream()
+    monkeypatch.setattr(offices, "_Flight", RecordingFlight)
     monkeypatch.setattr(offices, "_fetch_directory_bounded", up)
-    monkeypatch.setattr(offices, "_FOLLOWER_WAIT_S", 3600.0)  # would hang the test
-    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.1")
+    monkeypatch.setattr(offices, "_FOLLOWER_WAIT_S", 3600.0)
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", deadline_s)
     leader = threading.Thread(target=offices.directory_for_validation)
     leader.start()
     assert up.entered.wait(JOIN_S)
+    result: list[Any] = []
     with deadline.scope():
-        assert offices.directory_for_validation() == ([], True)
-    assert cooldown.writes == 0
+        budget = deadline.remaining()
+        assert budget is not None
+        ctx = contextvars.copy_context()
+    follower = threading.Thread(
+        target=lambda: ctx.run(lambda: result.append(offices.directory_for_validation()))
+    )
+    follower.start()
+    if deadline_s == "30":
+        assert offices._flights[API_ROOT].wait_for_followers(1, JOIN_S)
+        up.release.set()  # leader finishes; the follower shares its result
+    follower.join(JOIN_S)
+    assert not follower.is_alive()
     up.release.set()
     leader.join(JOIN_S)
+    (timeout,) = _RecordingEvent.waits
+    assert timeout is not None and timeout < 3600.0
+    assert 0.0 <= timeout <= budget
+    if deadline_s == "30":
+        assert timeout > 0.0
+        assert result == [(["NWDM", "SWT"], False)]
+    else:
+        assert result == [([], True)]
+        assert cooldown.writes == 0
+
+
+def test_validator_paused_before_flight_registration_does_not_refetch(
+    configured, validating_directory, cooldown, monkeypatch
+) -> None:
+    """A validator that passed its cooldown check, then lost the race to a failing
+    leader, must honor the new cooldown instead of fetching again."""
+    up = Upstream(fail=True)
+    monkeypatch.setattr(offices, "_fetch_directory_bounded", up)
+    paused = threading.Event()
+    gate = threading.Event()
+    real = offices._cached_ids
+    first = {"done": False}
+
+    def cached_ids(api_root: str):
+        out = real(api_root)
+        if threading.current_thread().name == "A" and not first["done"]:
+            first["done"] = True
+            paused.set()
+            assert gate.wait(JOIN_S)
+        return out
+
+    monkeypatch.setattr(offices, "_cached_ids", cached_ids)
+    results: dict[str, str] = {}
+    a = threading.Thread(
+        name="A", target=lambda: results.update(a=offices.require_known_office("swt"))
+    )
+    a.start()
+    assert paused.wait(JOIN_S)  # A passed the cooldown check; no flight yet
+    up.release.set()
+    assert offices.require_known_office("swt") == "SWT"  # B fails and writes the cooldown
+    assert up.calls == 1 and cooldown.writes == 1
+    gate.set()
+    a.join(JOIN_S)
+    assert results == {"a": "SWT"}
+    assert up.calls == 1
+    assert cooldown.writes == 1
+
+
+def test_delayed_older_follower_does_not_erase_a_newer_cooldown(
+    configured, validating_directory, cooldown, monkeypatch
+) -> None:
+    """Leader succeeds but its cache write fails; a later flight fails and installs a
+    cooldown; the delayed successful follower must not clear it."""
+    up = Upstream()
+    monkeypatch.setattr(offices, "_fetch_directory_bounded", up)
+    cache = offices.get_cache()
+
+    def broken_set(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cache, "set", broken_set)
+    follower_returned = threading.Event()
+    gate = threading.Event()
+    real_dfv = offices.directory_for_validation
+
+    def dfv(**kw: Any):
+        out = real_dfv(**kw)
+        if threading.current_thread().name == "F":
+            follower_returned.set()
+            assert gate.wait(JOIN_S)
+        return out
+
+    monkeypatch.setattr(offices, "directory_for_validation", dfv)
+    results: dict[str, str] = {}
+    leader = threading.Thread(
+        name="L", target=lambda: results.update(l=offices.require_known_office("swt"))
+    )
+    leader.start()
+    assert up.entered.wait(JOIN_S)
+    follower = threading.Thread(
+        name="F", target=lambda: results.update(f=offices.require_known_office("swt"))
+    )
+    follower.start()
+    assert offices._flights[API_ROOT].wait_for_followers(1, JOIN_S)
+    up.release.set()
+    leader.join(JOIN_S)
+    assert follower_returned.wait(JOIN_S)
+    # Cache write failed, so a new flight runs, fails, and installs a cooldown.
+    monkeypatch.setattr(
+        offices, "_fetch_directory_bounded", lambda: (_ for _ in ()).throw(OSError("down"))
+    )
+    assert real_dfv() == ([], True)
+    assert API_ROOT in cooldown
+    gate.set()
+    follower.join(JOIN_S)
+    assert results == {"l": "SWT", "f": "SWT"}
+    assert API_ROOT in cooldown
 
 
 def test_independent_api_roots_fetch_independently(

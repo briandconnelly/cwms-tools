@@ -106,7 +106,7 @@ def _offline_office_directory(request: pytest.FixtureRequest, monkeypatch: pytes
     """
     offices._reset_directory_state()
     if "validating_directory" not in request.fixturenames:
-        monkeypatch.setattr(offices, "directory_for_validation", lambda: ([], True))
+        monkeypatch.setattr(offices, "directory_for_validation", lambda **_: ([], True))
     yield
     offices._reset_directory_state()
 

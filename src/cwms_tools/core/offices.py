@@ -334,6 +334,11 @@ def _cached_ids(api_root: str) -> tuple[Cache | None, str | None, list[str] | No
     return cache, key, None
 
 
+def _clear_cooldown(api_root: str) -> None:
+    with _flights_lock:
+        _directory_fallback.pop(api_root, None)
+
+
 def _follower_wait_seconds() -> float:
     left = deadline.remaining()
     return _FOLLOWER_WAIT_S if left is None else max(0.0, min(_FOLLOWER_WAIT_S, left))
@@ -347,6 +352,7 @@ def _lead_fetch(api_root: str, flight: _Flight) -> None:
     try:
         cache, key, ids = _cached_ids(api_root)  # a flight may have landed since our miss
         if ids is not None:
+            _clear_cooldown(api_root)
             flight.result = (ids, False)
             return
         try:
@@ -362,6 +368,7 @@ def _lead_fetch(api_root: str, flight: _Flight) -> None:
             with suppress(Exception):
                 cache.set(key, records, ttl=cache.ttl_for("offices"))
         flight.result = ([r["name"] for r in records], False)
+        _clear_cooldown(api_root)  # while this flight still owns the registry entry
     finally:
         with _flights_lock:
             if _flights.get(api_root) is flight:
@@ -369,7 +376,7 @@ def _lead_fetch(api_root: str, flight: _Flight) -> None:
         flight.done.set()
 
 
-def _lookup_directory(api_root: str) -> tuple[list[str], bool]:
+def _lookup_directory(api_root: str, *, honor_cooldown: bool = False) -> tuple[list[str], bool]:
     _, _, ids = _cached_ids(api_root)
     if ids is not None:
         return ids, False
@@ -378,6 +385,9 @@ def _lookup_directory(api_root: str) -> tuple[list[str], bool]:
         if flight is not None:
             flight.add_follower()
             leader = False
+        elif honor_cooldown and _in_cooldown(api_root):
+            # A flight failed after this caller's own cooldown check; do not refetch.
+            return [], True
         else:
             flight = _flights[api_root] = _Flight()
             leader = True
@@ -388,7 +398,7 @@ def _lookup_directory(api_root: str) -> tuple[list[str], bool]:
     return flight.result
 
 
-def directory_for_validation() -> tuple[list[str], bool]:
+def directory_for_validation(*, honor_cooldown: bool = False) -> tuple[list[str], bool]:
     """`(office_ids, used_fallback)` for `require_known_office`.
 
     Cached directory first (the same cache key `list_offices` writes, so a
@@ -397,8 +407,11 @@ def directory_for_validation() -> tuple[list[str], bool]:
     leader's fetch, followers wait a bounded time (also capped by their own
     deadline) and otherwise degrade. Any cache or network failure is `([], True)`:
     this never raises on those (a preflight must not turn an outage into an error).
+    `honor_cooldown` (set by `require_known_office`) re-checks the outage cooldown
+    under the flight lock right before a new flight would start; direct callers
+    leave it off and always get a fresh attempt.
     """
-    return _lookup_directory(current_config().api_root)
+    return _lookup_directory(current_config().api_root, honor_cooldown=honor_cooldown)
 
 
 def require_known_office(office: str) -> str:
@@ -421,11 +434,9 @@ def require_known_office(office: str) -> str:
     api_root = current_config().api_root
     if _in_cooldown(api_root):
         return upper
-    ids, used_fallback = directory_for_validation()
+    ids, used_fallback = directory_for_validation(honor_cooldown=True)
     if used_fallback:
         return upper  # the flight leader owns the cooldown write (#227)
-    with _flights_lock:
-        _directory_fallback.pop(api_root, None)
     if office in ids:
         return office
     canonical = {o.casefold(): o for o in ids}.get(office.casefold())
