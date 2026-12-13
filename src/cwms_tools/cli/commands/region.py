@@ -73,7 +73,13 @@ def browse(
     ] = None,
     state: Annotated[
         str | None,
-        typer.Option("--state", help="Two-letter US state code (e.g. MT, OK)."),
+        typer.Option(
+            "--state",
+            help=(
+                "Two-letter US state code (e.g. MT, OK), case-insensitive; an unknown "
+                "code is invalid_field. Row filter combined with --office."
+            ),
+        ),
     ] = None,
     kind: Annotated[
         str | None,

@@ -223,9 +223,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         parameter: Annotated[
             str | None,
             "Filter to locations publishing this parameter; ghost parents "
-            "with a `data_at` match are kept. Drop count in "
-            "`nearby_non_matching_count`; if all matches drop and no office read "
-            "publishes it, may add `parameter_suggestions`.",
+            "with a `data_at` match are kept. Confirmed non-matches counted in "
+            "`nearby_non_matching_count` (barren rows unresolved by a failed sibling lookup, "
+            "see `sibling_lookup_failed` in `partial_reasons`, may be in neither); if all "
+            "matches drop and no office read publishes it, may add "
+            "`parameter_suggestions`.",
         ] = None,
         limit: Annotated[
             int,
@@ -377,7 +379,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         west: Annotated[float | None, "Bounding box west longitude, decimal degrees."] = None,
         north: Annotated[float | None, "Bounding box north latitude, decimal degrees."] = None,
         east: Annotated[float | None, "Bounding box east longitude, decimal degrees."] = None,
-        state: Annotated[str | None, "Two-letter US state code (e.g. MT, OK)."] = None,
+        state: Annotated[
+            str | None,
+            "Two-letter US state code (e.g. MT, OK), case-insensitive; an unknown code "
+            "is `invalid_field`. Row filter combined with `office`.",
+        ] = None,
         kind: Annotated[
             str | None,
             "CDA location kind, e.g. PROJECT, LOCK, SITE, STREAM (case-insensitive). "
@@ -480,7 +486,8 @@ def register_value_tools(mcp: FastMCP) -> None:
             "hit the 8 s cap: value kept, level_lookup_status 'timed_out'). "
             "level_lookup_status is skipped|computed|partial|timed_out|no_levels|"
             "lookup_failed; 'partial' = some levels unresolved (status_class "
-            "'unknown', see thresholds_unresolved).",
+            "'unknown', see thresholds_unresolved); 'lookup_failed' includes a levels "
+            "listing that could not be read completely (all pages).",
         ] = False,
         detail: Detail = Detail.SUMMARY,
     ) -> ValueWithContextResponse | ErrorRef:
