@@ -268,15 +268,28 @@ def test_l2_lazy_init_is_thread_safe(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("cwms_tools.core.cache.diskcache.Cache", slow)
     cache = Cache(directory=tmp_path / "c")
     barrier = threading.Barrier(8)
+    # Keys on distinct stripes: cold readers/writers of the same stripe are serialized
+    # before they reach `_l2`, so they would not exercise the init race.
+    keys: list[str] = []
+    seen: set[int] = set()
+    for i in range(10_000):
+        k = f"k{i}"
+        idx = id(cache._stripe(k))
+        if idx not in seen:
+            seen.add(idx)
+            keys.append(k)
+        if len(keys) == 8:
+            break
+    assert len(keys) == 8
 
-    def worker() -> None:
+    def worker(key: str) -> None:
         barrier.wait()
         try:
-            cache.get("k")  # cold readers take no stripe lock, so they race L2 init
+            cache.get(key)
         finally:
             cache._l2.close()  # diskcache connections are thread-local
 
-    threads = [threading.Thread(target=worker) for _ in range(8)]
+    threads = [threading.Thread(target=worker, args=(k,)) for k in keys]
     for t in threads:
         t.start()
     for t in threads:
@@ -426,15 +439,20 @@ def hooked(tmp_path: Path) -> Iterator[tuple[Cache, _HookedL2]]:
 
 
 def _cold_get_overlapping(hooked: tuple[Cache, _HookedL2], op: Callable[[Cache], object]) -> Any:
-    """Cold `get` whose L2 read overlaps `op` on another thread; returns (result, joined)."""
+    """Cold `get` whose L2 read overlaps `op` on another thread; returns the get result."""
     cache, l2 = hooked
     l2._inner.set("k", "old", expire=60)
     threads: list[threading.Thread] = []
-    l2.after_get = lambda: threads.append(_run_blocked(lambda: op(cache)))
+
+    def during_read() -> None:
+        # The reader still owns the stripe here: the writer must be blocked.
+        t = _run_blocked(lambda: op(cache))
+        assert t.is_alive()
+        assert cache._l1.get("k") is None  # nothing landed, nothing refilled yet
+        threads.append(t)
+
+    l2.after_get = during_read
     result = cache.get("k")
-    # The writer is serialized behind the reader's stripe lock: it cannot have landed.
-    assert threads[0].is_alive()
-    assert cache._l1.get("k") == "old"
     for t in threads:
         t.join(timeout=5)
     assert not threads[0].is_alive()

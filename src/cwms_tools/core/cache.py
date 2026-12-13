@@ -174,13 +174,22 @@ class Cache:
       for `clear`, which may have removed only some L2 batches) before the exception
       propagates, so L1 never serves a value L2 no longer holds. A failed `set` leaves
       the key absent from L1 (L2 may still hold its previous value).
-    * Expiry is judged against a time sampled once at the start of each public
-      operation, before any lock is taken, so the injected clock never runs under a
-      lock and may itself call the cache. A non-positive TTL is never published to
-      L1, so a stale sample cannot make it look live.
+    * Clock: the injected clock is sampled once per public operation, before any
+      lock is taken, so it never runs under a lock and may itself call the cache.
+      L1 expiry uses that sample; diskcache stamps and checks L2 expiry with its own
+      later reads of the wall clock. The tiers therefore sample time independently,
+      and a write delayed behind a stripe can leave the two expiries differing by up
+      to the wait. TTLs here are hours, so this is immaterial; no operation-start
+      deadline is promised. A non-positive TTL is never published to L1.
+    * Payload contract: values must be inert, picklable plain data (dicts, lists,
+      strings, numbers, `None`) whose pickling, unpickling and finalization never
+      call back into this cache. diskcache pickles and unpickles under a stripe
+      lock, and dropping an evicted value can run its finalizer under the L1 lock,
+      so a value whose hooks re-entered the cache could deadlock. (Current callers
+      store JSON-derived dicts, lists and strings only.)
 
     Lock order (acquire left to right; never the reverse): stripe lock(s) -> L1 lock
-    or `_l2_lock` (leaf locks, never held together or across a callout). `clear`
+    or `_l2_lock` (leaf locks, never held together; no injected callback runs under them). `clear`
     takes all stripes in index order. `close` takes only `_l2_lock`. The module
     `_state_lock` is outermost and is only held around `Cache()` construction and
     `close()`; no code holding a stripe lock takes it.
