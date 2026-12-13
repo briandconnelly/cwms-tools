@@ -267,7 +267,8 @@ class _Call:
                 outcome = _run_task(fn, item, ctx)
             except BaseException as exc:
                 with self.cond:
-                    self.fatal = self.fatal or exc
+                    if not self.closed:
+                        self.fatal = self.fatal or exc
                     self.running -= 1
                     self.cond.notify_all()
                 return
@@ -281,6 +282,29 @@ class _Call:
             self.closed = True
             self.fn = self.work = self.ctxs = self.results = None
             self.fatal = None
+
+
+def _await_running(call: _Call) -> None:
+    """Block until no claimed item is still running.
+
+    An interrupt (e.g. SIGINT -> KeyboardInterrupt in the main thread) landing in this
+    wait is recorded as the call's fatal error, which stops further claims, and the wait
+    resumes so running items finish before `map_bounded` re-raises. A second interrupt
+    abandons the wait (so Ctrl-C twice is never ignored); helpers still running then
+    finish against their own references and record nothing on the closed call.
+    """
+    interrupts = 0
+    while True:
+        try:
+            with call.cond:
+                call.cond.wait_for(lambda: call.running == 0)
+            return
+        except BaseException as exc:
+            interrupts += 1
+            with call.cond:
+                call.fatal = call.fatal or exc
+            if interrupts >= 2:
+                return
 
 
 def map_bounded(
@@ -298,7 +322,10 @@ def map_bounded(
     - A non-`Exception` `BaseException` (`KeyboardInterrupt`, `SystemExit`, ...) is
       never captured: no further items are claimed (by the caller or any helper), items
       already running finish, and the first such exception is re-raised from
-      `map_bounded` itself, in the calling thread, whichever thread raised it.
+      `map_bounded` itself, in the calling thread, whichever thread raised it. An
+      interrupt arriving while the caller waits for helper-claimed items is handled the
+      same way (claims stop, running items finish, then it is re-raised); a second
+      interrupt during that wait abandons it and re-raises immediately.
     - Caller-runs: the calling thread drains the item queue itself, and up to
       `max_parallel - 1` helper drains run on the shared executor (no new pool, so
       process-wide concurrency stays bounded by `CWMS_TOOLS_WORKERS`). A helper only
@@ -334,8 +361,8 @@ def map_bounded(
             except RuntimeError:  # pool shut down: the caller drains everything
                 break
         call.drain()
+        _await_running(call)
         with call.cond:
-            call.cond.wait_for(lambda: call.running == 0)
             fatal = call.fatal
             results = call.results
         if fatal is not None:
