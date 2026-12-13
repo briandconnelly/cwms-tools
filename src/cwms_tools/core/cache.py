@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 from collections import OrderedDict
 from contextlib import suppress
@@ -52,9 +53,12 @@ def _cwms_python_version() -> str:
 
 
 def resolve_cache_dir() -> Path:
-    """Resolve the on-disk cache directory, honoring `CWMS_TOOLS_CACHE_DIR`."""
+    """Resolve the on-disk cache directory, honoring `CWMS_TOOLS_CACHE_DIR`.
+
+    Under `--isolated` (`_CWMS_TOOLS_ISOLATED=1`) the override is ignored.
+    """
     override = os.environ.get("CWMS_TOOLS_CACHE_DIR")
-    if override:
+    if override and os.environ.get("_CWMS_TOOLS_ISOLATED") != "1":
         return Path(override).expanduser().resolve()
     return Path(user_cache_dir("cwms-tools", "cwms-tools"))
 
@@ -140,21 +144,45 @@ class Cache:
         *,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self._dir = directory if directory is not None else resolve_cache_dir()
-        self._dir.mkdir(parents=True, exist_ok=True)
+        # Resolved lazily (see `directory`) so a bypassed run never resolves paths.
+        self._explicit_dir = directory
+        self._dir_resolved: Path | None = None
+        self._l2_lock = threading.Lock()
         # `clock` must read the wall clock diskcache stamps expiries with; it is
         # injectable so tests can expire L1 entries without sleeping.
         self._clock = clock
         self._l1 = _LRU(clock=clock)
-        self._l2 = diskcache.Cache(str(self._dir))
+        # L2 opens lazily so a bypassed run (`--no-cache`/`--isolated`) never
+        # creates the directory or touches disk.
+        self._l2_store: diskcache.Cache | None = None
+
+    @staticmethod
+    def _bypassed() -> bool:
+        # Global bypass flag: `--no-cache` / `--isolated` on the CLI.
+        return os.environ.get("_CWMS_TOOLS_NO_CACHE") == "1"
+
+    @property
+    def _dir(self) -> Path:
+        if self._dir_resolved is None:
+            self._dir_resolved = (
+                self._explicit_dir if self._explicit_dir is not None else resolve_cache_dir()
+            )
+        return self._dir_resolved
+
+    @property
+    def _l2(self) -> diskcache.Cache:
+        with self._l2_lock:
+            if self._l2_store is None:
+                self._dir.mkdir(parents=True, exist_ok=True)
+                self._l2_store = diskcache.Cache(str(self._dir))
+            return self._l2_store
 
     @property
     def directory(self) -> Path:
         return self._dir
 
     def get(self, key: str) -> Any | None:
-        # Global bypass flag: `--no-cache` / `--isolated` on the CLI.
-        if os.environ.get("_CWMS_TOOLS_NO_CACHE") == "1":
+        if self._bypassed():
             return None
         hit = self._l1.get(key)
         if hit is not None:
@@ -166,21 +194,34 @@ class Cache:
         return value
 
     def set(self, key: str, value: Any, *, ttl: int | None) -> None:
+        if self._bypassed():
+            return
         expire_time = None if ttl is None else self._clock() + ttl
         self._l1.set(key, value, expire_time=expire_time)
         self._l2.set(key, value, expire=ttl)
 
     def delete(self, key: str) -> None:
+        if self._bypassed():
+            return
         self._l1.delete(key)
+        if self._l2_store is None and not self._dir.exists():
+            return
         with suppress(KeyError):
             self._l2.delete(key)
 
     def clear(self) -> None:
+        if self._bypassed():
+            return
         self._l1.clear()
+        if self._l2_store is None and not self._dir.exists():
+            return
         self._l2.clear()
 
     def close(self) -> None:
-        self._l2.close()
+        with self._l2_lock:
+            if self._l2_store is not None:
+                self._l2_store.close()
+                self._l2_store = None
 
     def ttl_for(self, namespace: str) -> int | None:
         return NAMESPACE_TTLS.get(namespace)

@@ -115,6 +115,7 @@ def test_set_cache_replaces_and_clears_singleton(tmp_path: Path) -> None:
 
 
 def test_isolated_cache_fixture_yields_unique_dir(isolated_cache: Cache, tmp_path: Path) -> None:
+    isolated_cache.set("k", 1, ttl=60)  # L2 opens lazily on first write
     assert isolated_cache.directory.is_dir()
     assert str(tmp_path) in str(isolated_cache.directory)
     # And the env override does not leak across tests:
@@ -189,3 +190,96 @@ def test_get_returns_none_on_cold_and_expired_miss(tmp_path: Path) -> None:
         assert cache.get("k") is None
     finally:
         cache.close()
+
+
+@pytest.mark.parametrize("flag", ["_CWMS_TOOLS_NO_CACHE", "_CWMS_TOOLS_ISOLATED"])
+def test_bypass_performs_no_disk_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    if flag == "_CWMS_TOOLS_ISOLATED":
+        monkeypatch.setenv(flag, "1")
+    target = tmp_path / "never"
+    cache = Cache(directory=target)
+    cache.set("k", 1, ttl=60)
+    assert cache.get("k") is None
+    cache.delete("k")
+    cache.clear()
+    cache.close()
+    assert not target.exists()
+
+
+def test_bypass_leaves_existing_dir_intact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = Cache(directory=tmp_path)
+    seed.set("keep", "v", ttl=600)
+    seed.close()
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert before  # seeded
+
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    cache = Cache(directory=tmp_path)
+    cache.set("other", 1, ttl=60)
+    cache.delete("keep")
+    cache.clear()
+    cache.close()
+    monkeypatch.delenv("_CWMS_TOOLS_NO_CACHE")
+
+    check = Cache(directory=tmp_path)
+    try:
+        assert check.get("keep") == "v"
+        assert check.get("other") is None
+    finally:
+        check.close()
+
+
+def test_bypass_does_not_resolve_cache_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom() -> Path:
+        raise AssertionError("resolve_cache_dir called under bypass")
+
+    monkeypatch.setattr("cwms_tools.core.cache.resolve_cache_dir", boom)
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    cache = Cache()
+    cache.set("k", 1, ttl=60)
+    assert cache.get("k") is None
+    cache.delete("k")
+    cache.clear()
+    cache.close()
+
+
+def test_l2_lazy_init_is_thread_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    import diskcache
+
+    created: list[int] = []
+    real = diskcache.Cache
+
+    def slow(*a: object, **k: object) -> diskcache.Cache:
+        created.append(1)
+        time.sleep(0.05)
+        return real(*a, **k)
+
+    monkeypatch.setattr("cwms_tools.core.cache.diskcache.Cache", slow)
+    cache = Cache(directory=tmp_path / "c")
+    barrier = threading.Barrier(8)
+
+    def worker() -> None:
+        barrier.wait()
+        cache.set("k", 1, ttl=60)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    cache.close()
+    assert len(created) == 1
+
+
+def test_resolve_cache_dir_ignores_override_when_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_CACHE_DIR", str(tmp_path / "custom"))
+    assert resolve_cache_dir() == (tmp_path / "custom").resolve()
+    monkeypatch.setenv("_CWMS_TOOLS_ISOLATED", "1")
+    assert resolve_cache_dir() != (tmp_path / "custom").resolve()
