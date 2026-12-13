@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `window_hours` is now validated on `cwms_get_value`, `cwms_get_profile`, `value get` and
+  `value profile`: an integer from 1 to 8784 (366 days). Zero, negative, non-integer and
+  oversized values (previously a null `ok: true` result or an `OverflowError` traceback)
+  return a structured `invalid_field` naming `window_hours`, before any upstream call (#223).
+  `cwms_get_profile` previously reported `window_hours <= 0` as `usage_error`; it is now
+  `invalid_field` like `get_value`.
+- A latest-value read that hit the upstream page cap (300 000 points) no longer reports the last
+  point before the cut as the latest value, and never classifies it. The newest period is
+  re-read as a short tail anchored at the original end (about three sample intervals, at
+  least 1 h, then a twelfth of that); if no complete tail holds a value the call returns a
+  temporary `upstream_error` (per-sensor `error` in `cwms_get_profile`) (#240).
 - `with_status` no longer reports a reassuring class when a threshold failed to resolve
   (#221). If a level read fails (or a level has no numeric value) while others
   resolve, the result is `status_class: unknown` with `level_lookup_status: partial`,
