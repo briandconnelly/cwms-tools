@@ -108,6 +108,7 @@ def _reset_for_tests() -> None:
     """Test seam: drop any pool and reopen the module for use."""
     shutdown()
     with _lock:
+        _state["executor"] = None
         _closed[0] = False
 
 
@@ -120,7 +121,8 @@ def shutdown(*, wait: bool = True) -> None:
     with _lock:
         _closed[0] = True
         executor = _state["executor"]
-        _state["executor"] = None
+    # The closed pool stays referenced so later/concurrent shutdown calls
+    # (e.g. wait=True after wait=False) still delegate to it and can wait.
     if executor is not None:
         executor.shutdown(wait=wait)
 

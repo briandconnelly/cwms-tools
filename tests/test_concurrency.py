@@ -137,4 +137,27 @@ def test_use_after_shutdown_raises(fresh_executor: None) -> None:
 
     with pytest.raises(RuntimeError):
         asyncio.run(go())
-    assert concurrency._state["executor"] is None
+
+
+def test_second_shutdown_waits_for_running_work(fresh_executor: None) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    done: list[bool] = []
+
+    def task() -> None:
+        started.set()
+        release.wait(5)
+        done.append(True)
+
+    concurrency.submit(task)
+    assert started.wait(5)
+    concurrency.shutdown(wait=False)
+
+    finished = threading.Event()
+    waiter = threading.Thread(target=lambda: (concurrency.shutdown(wait=True), finished.set()))
+    waiter.start()
+    assert not finished.wait(0.2), "shutdown(wait=True) returned while work was running"
+    release.set()
+    waiter.join(5)
+    assert finished.is_set()
+    assert done == [True]
