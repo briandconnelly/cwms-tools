@@ -102,8 +102,9 @@ def get(
                 "`partial` means some applicable levels did not resolve: "
                 "`status_class` is then `unknown`, `thresholds_active` holds the "
                 "resolved ones and `thresholds_unresolved` names the rest with a "
-                "reason. `no_levels`: nothing usable (a retry will not help); "
-                "`lookup_failed`: upstream failure (a retry may help)."
+                "reason. `no_levels`: nothing resolved and no upstream failure (a retry will not "
+                "change it); `lookup_failed`: the upstream lookup failed (a retry may "
+                "help when `level_lookup_temporary` is true)."
             ),
         ),
     ] = False,

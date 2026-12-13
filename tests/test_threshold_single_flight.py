@@ -39,7 +39,7 @@ def _call(
     location: str = "FOSS",
     observation: float = 50.0,
     at: datetime = AT,
-) -> tuple[list[dict[str, Any]], str, str, list[dict[str, str]]]:
+) -> tuple[list[dict[str, Any]], str, str, list[dict[str, Any]], bool | None]:
     return values._resolve_thresholds_with_timeout(
         timeout=timeout,
         office="SWT",
@@ -83,7 +83,7 @@ class Upstream:
             self.fail_lists -= 1 if fail else 0
         assert self.gate.wait(15)
         if fail:
-            raise RuntimeError("boom")
+            raise _boom()
         return ROWS
 
     def fetch_level_value(self, *_a: object, **_k: object) -> dict[str, Any]:
@@ -108,7 +108,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> Iterator[Upstream]:
 def test_repeated_timeouts_for_one_key_start_one_lookup_and_one_thread(upstream) -> None:
     baseline = threading.active_count()
     for _ in range(10):
-        assert _call() == ([], "unknown", "timed_out", [])
+        assert _call() == ([], "unknown", "timed_out", [], None)
     assert upstream.lists == 1
     assert len(_lookup_threads()) == 1
     assert threading.active_count() - baseline <= 1  # #220: no unbounded growth
@@ -161,7 +161,7 @@ def test_distinct_keys_are_capped_and_refused_immediately(upstream) -> None:
     started = time.monotonic()
     out = _call(timeout=10.0, at=AT + timedelta(days=1))
     assert time.monotonic() - started < SLACK_S  # unfixed: waits the whole 10 s
-    assert out == ([], "unknown", "timed_out", [])
+    assert out == ([], "unknown", "timed_out", [], None)
     assert upstream.lists == values.MAX_PENDING_LOOKUPS
     assert values.pending_lookups() == values.MAX_PENDING_LOOKUPS
 
@@ -171,7 +171,7 @@ def test_registry_empties_after_success_failure_and_late_completion(upstream) ->
     assert _call(timeout=10.0)[2] == "computed"
     _wait_idle()
     upstream.fail_lists = 1
-    assert _call(timeout=10.0) == ([], "unknown", "lookup_failed", [])
+    assert _call(timeout=10.0) == ([], "unknown", "lookup_failed", [], True)
     _wait_idle()
     upstream.gate.clear()
     assert _call()[2] == "timed_out"
@@ -399,7 +399,10 @@ def test_a_thread_start_failure_signals_joiners_and_clears_the_entry(upstream, m
                 return
             time.sleep(0.005)
         started = time.monotonic()
-        out.append((_call(timeout=10.0), time.monotonic() - started))
+        try:
+            _call(timeout=10.0)
+        except RuntimeError as exc:  # the shared start failure is re-raised, not "lookup_failed"
+            out.append((exc, time.monotonic() - started))
 
     t = threading.Thread(target=joiner, daemon=True)
     t.start()
@@ -408,7 +411,7 @@ def test_a_thread_start_failure_signals_joiners_and_clears_the_entry(upstream, m
     t.join(10)
     assert out, "joiner never saw the flight entry"
     ((result, elapsed),) = out
-    assert result == ([], "unknown", "lookup_failed", [])
+    assert "can't start" in str(result)
     assert elapsed < SLACK_S  # signalled, not left to wait out its 10 s
     assert values.pending_lookups() == 0
     assert upstream.lists == 0
@@ -486,42 +489,97 @@ def _patch(monkeypatch, rows, table: dict[str, Any] | None = None) -> None:
     monkeypatch.setattr(levels, "fetch_level_value", fetch)
 
 
+def _http_error(status_temporary: bool) -> CwmsToolsError:
+    code = ErrorCode.UPSTREAM_ERROR if status_temporary else ErrorCode.NOT_FOUND
+    return CwmsToolsError.of(code, "x", temporary=status_temporary)
+
+
 def test_failed_flood_fetch_is_partial_unknown_not_nominal(monkeypatch) -> None:
     _patch(monkeypatch, TWO_ROWS, {FLOOD: _boom(), CONS: OK})
-    thresholds, status_class, lookup, unresolved = _call(timeout=10.0, observation=50.0)
+    thresholds, status_class, lookup, unresolved, _t = _call(timeout=10.0, observation=50.0)
     assert (status_class, lookup) == ("unknown", "partial")  # unfixed: nominal + computed
-    assert unresolved == [{"level_id": FLOOD, "reason": "fetch_failed"}]
+    assert unresolved == [{"level_id": FLOOD, "reason": "fetch_failed", "temporary": True}]
     assert [t["level_id"] for t in thresholds] == [CONS]
     assert thresholds[0]["relation"] == "below"
 
 
 def test_crossed_resolved_threshold_stays_visible_when_partial(monkeypatch) -> None:
     _patch(monkeypatch, TWO_ROWS, {FLOOD: _boom(), CONS: OK})
-    thresholds, status_class, lookup, _ = _call(timeout=10.0, observation=150.0)
+    thresholds, status_class, lookup, _, _t = _call(timeout=10.0, observation=150.0)
     assert (status_class, lookup) == ("unknown", "partial")
     assert thresholds[0]["relation"] == "above"
 
 
 def test_all_resolved_is_computed_with_a_definite_class(monkeypatch) -> None:
     _patch(monkeypatch, TWO_ROWS, {FLOOD: {"value": 200.0, "unit": "ft"}, CONS: OK})
-    thresholds, status_class, lookup, unresolved = _call(timeout=10.0, observation=50.0)
-    assert (status_class, lookup, unresolved) == ("nominal", "computed", [])
+    thresholds, status_class, lookup, unresolved, _t = _call(timeout=10.0, observation=50.0)
+    assert (status_class, lookup, unresolved, _t) == ("nominal", "computed", [], None)
     assert len(thresholds) == 2
 
 
 def test_listing_failure_is_lookup_failed(monkeypatch) -> None:
     _patch(monkeypatch, _boom())
-    assert _call(timeout=10.0) == ([], "unknown", "lookup_failed", [])
+    assert _call(timeout=10.0) == ([], "unknown", "lookup_failed", [], True)
+
+
+def test_permanent_listing_failure_is_lookup_failed_not_temporary(monkeypatch) -> None:
+    _patch(monkeypatch, _http_error(False))
+    assert _call(timeout=10.0) == ([], "unknown", "lookup_failed", [], False)
+
+
+def test_non_upstream_error_in_resolution_is_not_reported_as_lookup_failed(monkeypatch) -> None:
+    def broken(*_a: object, **_k: object) -> list[dict[str, Any]]:
+        raise TypeError("programming error")
+
+    monkeypatch.setattr(levels, "list_levels", broken)
+    with pytest.raises(TypeError, match="programming error"):
+        _call(timeout=10.0)
+    _wait_idle()
+
+
+def test_permanent_fetch_failures_are_lookup_failed_and_flagged(monkeypatch) -> None:
+    _patch(monkeypatch, TWO_ROWS, {FLOOD: _http_error(False), CONS: _http_error(False)})
+    _, status_class, lookup, unresolved, temp = _call(timeout=10.0)
+    assert (status_class, lookup, temp) == ("unknown", "lookup_failed", False)
+    assert [u["temporary"] for u in unresolved] == [False, False]
+
+
+def test_one_temporary_failure_among_permanent_ones_marks_retry_worthwhile(monkeypatch) -> None:
+    _patch(monkeypatch, TWO_ROWS, {FLOOD: _http_error(False), CONS: _http_error(True)})
+    _, _, lookup, _, temp = _call(timeout=10.0)
+    assert (lookup, temp) == ("lookup_failed", True)
+
+
+def test_fetch_failure_beside_non_numeric_level_is_lookup_failed(monkeypatch) -> None:
+    _patch(monkeypatch, TWO_ROWS, {FLOOD: _boom(), CONS: {"value": None}})
+    thresholds, status_class, lookup, unresolved, temp = _call(timeout=10.0)
+    assert (thresholds, status_class, lookup, temp) == ([], "unknown", "lookup_failed", True)
+    assert {u["reason"] for u in unresolved} == {"fetch_failed", "no_numeric_value"}
+
+
+def test_row_missing_its_level_id_beside_a_resolved_row_is_partial(monkeypatch) -> None:
+    rows = [TWO_ROWS[1], {"specified-level-id": "Top of Flood", "level-date": "2026-01-01"}]
+    _patch(monkeypatch, rows, {CONS: OK})
+    thresholds, status_class, lookup, unresolved, _t = _call(timeout=10.0)
+    assert (status_class, lookup) == ("unknown", "partial")  # unfixed: nominal + computed
+    assert unresolved == [{"level_id": "<unidentified>", "reason": "malformed_row"}]
+    assert len(thresholds) == 1
+
+
+def test_not_yet_effective_id_less_row_is_ignored(monkeypatch) -> None:
+    rows = [TWO_ROWS[1], {"specified-level-id": "Future", "level-date": "2099-01-01"}]
+    _patch(monkeypatch, rows, {CONS: OK})
+    assert _call(timeout=10.0)[2] == "computed"
 
 
 def test_no_matching_levels_is_no_levels(monkeypatch) -> None:
     _patch(monkeypatch, [])
-    assert _call(timeout=10.0) == ([], "unknown", "no_levels", [])
+    assert _call(timeout=10.0) == ([], "unknown", "no_levels", [], None)
 
 
 def test_every_fetch_failing_is_lookup_failed_with_reasons(monkeypatch) -> None:
     _patch(monkeypatch, TWO_ROWS, {FLOOD: _boom(), CONS: _boom()})
-    thresholds, status_class, lookup, unresolved = _call(timeout=10.0)
+    thresholds, status_class, lookup, unresolved, _t = _call(timeout=10.0)
     assert (thresholds, status_class, lookup) == ([], "unknown", "lookup_failed")
     assert {u["level_id"] for u in unresolved} == {FLOOD, CONS}
     assert {u["reason"] for u in unresolved} == {"fetch_failed"}
@@ -529,14 +587,14 @@ def test_every_fetch_failing_is_lookup_failed_with_reasons(monkeypatch) -> None:
 
 def test_unsupported_variety_alone_is_no_levels_not_retryable(monkeypatch) -> None:
     _patch(monkeypatch, TWO_ROWS, {FLOOD: {"value": None}, CONS: {"value": "n/a"}})
-    _, status_class, lookup, unresolved = _call(timeout=10.0)
+    _, status_class, lookup, unresolved, _t = _call(timeout=10.0)
     assert (status_class, lookup) == ("unknown", "no_levels")
     assert {u["reason"] for u in unresolved} == {"no_numeric_value"}
 
 
 def test_unsupported_variety_beside_a_resolved_level_is_partial(monkeypatch) -> None:
     _patch(monkeypatch, TWO_ROWS, {FLOOD: {"value": None}, CONS: OK})
-    thresholds, status_class, lookup, unresolved = _call(timeout=10.0, observation=50.0)
+    thresholds, status_class, lookup, unresolved, _t = _call(timeout=10.0, observation=50.0)
     assert (status_class, lookup) == ("unknown", "partial")
     assert unresolved == [{"level_id": FLOOD, "reason": "no_numeric_value"}]
     assert len(thresholds) == 1
@@ -545,7 +603,7 @@ def test_unsupported_variety_beside_a_resolved_level_is_partial(monkeypatch) -> 
 def test_malformed_row_is_reported_and_makes_it_partial(monkeypatch) -> None:
     rows = [*TWO_ROWS[1:], {"location-level-id": FLOOD, "level-date": "2026-01-01T00:00:00Z"}]
     _patch(monkeypatch, rows, {CONS: OK})
-    _, status_class, lookup, unresolved = _call(timeout=10.0)
+    _, status_class, lookup, unresolved, _t = _call(timeout=10.0)
     assert (status_class, lookup) == ("unknown", "partial")
     assert unresolved == [{"level_id": FLOOD, "reason": "malformed_row"}]
 
@@ -553,6 +611,18 @@ def test_malformed_row_is_reported_and_makes_it_partial(monkeypatch) -> None:
 def test_joiners_share_outcomes_and_each_classifies_its_own_observation(monkeypatch) -> None:
     fetches = {"n": 0}
     gate = threading.Event()
+    joined = threading.Event()
+    starts = {"n": 0}
+    starts_lock = threading.Lock()
+    real_start = values._start_flight
+
+    def counting_start(key):
+        flight = real_start(key)
+        with starts_lock:
+            starts["n"] += 1
+            if starts["n"] >= 2:
+                joined.set()  # both callers hold the same flight
+        return flight
 
     def list_levels(*_a: object, **_k: object) -> list[dict[str, Any]]:
         assert gate.wait(15)
@@ -564,6 +634,7 @@ def test_joiners_share_outcomes_and_each_classifies_its_own_observation(monkeypa
             raise _boom()
         return OK
 
+    monkeypatch.setattr(values, "_start_flight", counting_start)
     monkeypatch.setattr(levels, "list_levels", list_levels)
     monkeypatch.setattr(levels, "fetch_level_value", fetch)
     results: dict[str, tuple] = {}
@@ -572,19 +643,20 @@ def test_joiners_share_outcomes_and_each_classifies_its_own_observation(monkeypa
         results[name] = _call(timeout=10.0, observation=obs)
 
     threads = [
-        threading.Thread(target=run, args=("a", 50.0)),
-        threading.Thread(target=run, args=("b", 150.0)),
+        threading.Thread(target=run, args=("a", 50.0), daemon=True),
+        threading.Thread(target=run, args=("b", 150.0), daemon=True),
     ]
     for t in threads:
         t.start()
-    time.sleep(0.2)
+    assert joined.wait(5), "second caller never joined"
     gate.set()
     for t in threads:
         t.join(10)
+        assert not t.is_alive()
     _wait_idle()
     assert fetches["n"] == 2  # one fetch per level, not per caller
     for name, relation in (("a", "below"), ("b", "above")):
-        _, status_class, lookup, unresolved = results[name]
+        _, status_class, lookup, unresolved, _t = results[name]
         assert (status_class, lookup) == ("unknown", "partial")
-        assert unresolved == [{"level_id": FLOOD, "reason": "fetch_failed"}]
+        assert unresolved == [{"level_id": FLOOD, "reason": "fetch_failed", "temporary": True}]
         assert results[name][0][0]["relation"] == relation

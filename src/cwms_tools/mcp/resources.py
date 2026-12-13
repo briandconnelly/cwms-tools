@@ -297,9 +297,12 @@ def capability_contract_payload() -> dict[str, Any]:
                 "resolve: `status_class` is `unknown` (never a reassuring class from "
                 "incomplete data), `thresholds_active` keeps the resolved ones and "
                 "`thresholds_unresolved` lists `{level_id, reason}` for the rest. "
-                "`no_levels`: the listing succeeded but nothing usable exists; a retry "
-                "will not help. `lookup_failed`: the listing or every level read failed "
-                "upstream; a retry may help."
+                "`no_levels`: the listing succeeded, nothing resolved and no read failed "
+                "upstream; retrying will not change it. `lookup_failed`: the listing "
+                "failed, or nothing resolved and at least one read failed (even beside "
+                "non-numeric levels); `level_lookup_temporary` (and `temporary` on each "
+                "`fetch_failed` entry) says whether a retry may help (true) or the "
+                "failure is permanent, e.g. a 404 (false)."
             ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "

@@ -187,7 +187,9 @@ VALUE = {
             },
         ],
         "level_lookup_status": "partial",
-        "thresholds_unresolved": [{"level_id": "LID3", "reason": "fetch_failed"}],
+        "thresholds_unresolved": [
+            {"level_id": "LID3", "reason": "fetch_failed", "temporary": False}
+        ],
         "publisher": None,
         "truncation_hint": None,
     },
@@ -421,9 +423,34 @@ def test_value_partial_fields_agree_on_both_surfaces(detail: str, configured, mo
     for data in (cli, mcp):
         assert data["level_lookup_status"] == "partial"
         assert data["status_class"] == "unknown"
-        assert data["thresholds_unresolved"] == [{"level_id": "LID3", "reason": "fetch_failed"}]
+        assert data["thresholds_unresolved"] == [
+            {"level_id": "LID3", "reason": "fetch_failed", "temporary": False}
+        ]
         assert len(data["thresholds_active"]) == 2
     assert cli == mcp
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_value_lookup_failed_temporary_agrees_on_both_surfaces(
+    detail: str, configured, monkeypatch
+) -> None:
+    raw = _producer_payload(VALUE)
+    raw.update(
+        status_class="unknown",
+        thresholds_active=[],
+        level_lookup_status="lookup_failed",
+        level_lookup_temporary=False,
+        thresholds_unresolved=[{"level_id": "LID3", "reason": "fetch_failed", "temporary": False}],
+    )
+    monkeypatch.setattr(values, "get_value", lambda *a, **k: copy.deepcopy(raw))
+    cli = _cli_data(VALUE, ["value", "get", "SWT/FOSS/Elev", "--detail", detail])
+    mcp = _mcp_data(
+        "cwms_get_value",
+        {"office": "SWT", "name": "FOSS", "parameter": "Elev", "detail": detail},
+    )
+    assert cli == mcp
+    assert cli["level_lookup_temporary"] is False
+    assert cli["thresholds_unresolved"][0]["temporary"] is False
 
 
 # Enriched catalog rows as `catalog.enrich_locations` returns them — including

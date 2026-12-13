@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking (response contract):** `level_lookup_status` no longer has `unavailable`; it
   was three outcomes in one (#221). Migrate `unavailable` to `no_levels` (the listing
-  succeeded but nothing usable exists; retrying will not help) or `lookup_failed`
-  (the listing, or every level read, failed upstream; retrying may help). New value
+  succeeded, nothing resolved and no read failed upstream; retrying will not change it)
+  or `lookup_failed` (the listing failed, or nothing resolved and at least one level
+  read failed, even beside non-numeric levels). `level_lookup_temporary` and, on each
+  `fetch_failed` entry, `temporary` report the upstream error's flag: a retry may help
+  only when it is true (a 404 is permanent). New value
   `partial`: some applicable levels did not resolve. New field `thresholds_unresolved`
-  (`[{level_id, reason}]`, reason `fetch_failed`, `malformed_row` or `no_numeric_value`)
+  (`[{level_id, reason[, temporary]}]`, reason `fetch_failed`, `malformed_row` or `no_numeric_value`)
   on `cwms_get_value` / `value get`, in both detail modes. Existing values
   (`skipped`, `computed`, `timed_out`) are unchanged.
 

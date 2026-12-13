@@ -577,9 +577,13 @@ class UnresolvedThreshold(CompactDumpMixin, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     level_id: str
+    temporary: bool | None = Field(
+        default=None,
+        description="fetch_failed only: the upstream error's flag; true means a retry may help.",
+    )
     reason: Literal["fetch_failed", "malformed_row", "no_numeric_value"] = Field(
         description=(
-            "fetch_failed: the value read failed upstream (a retry may help). "
+            "fetch_failed: the value read failed upstream (see `temporary`). "
             "malformed_row: the listing row lacked its ids. "
             "no_numeric_value: the level has no numeric value here (e.g. a "
             "timeseries or virtual level)."
@@ -608,9 +612,16 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
     thresholds_unresolved: list[UnresolvedThreshold] = Field(
         default_factory=list,
         description=(
-            "Applicable levels that did not resolve, with a reason each. "
-            "Non-empty with level_lookup_status 'partial' (status_class is then "
-            "'unknown') or 'no_levels'/'lookup_failed'."
+            "Applicable levels that did not resolve, with a reason each. Always "
+            "non-empty when level_lookup_status is 'partial' (status_class is then "
+            "'unknown'); may be empty for 'no_levels' or 'lookup_failed'."
+        ),
+    )
+    level_lookup_temporary: bool | None = Field(
+        default=None,
+        description=(
+            "Only with level_lookup_status 'lookup_failed': true when a retry may help "
+            "(the upstream error was temporary), false for a permanent failure such as a 404."
         ),
     )
     truncated: bool = False

@@ -322,6 +322,26 @@ def classify(
 # --------------------------------------------------------------------------
 
 
+def unidentified_applicable_rows(rows: list[dict[str, Any]], *, at: datetime) -> int:
+    """Rows with no level id that are otherwise in force at `at` (#221).
+
+    `applicable_revisions` cannot key these, so it drops them; the caller reports
+    them as unresolved instead of letting a valid sibling vouch for the listing.
+    """
+    n = 0
+    for row in rows:
+        if level_id_of(row) is not None:
+            continue
+        level_date = _coerce_dt(row.get("level-date") or row.get("levelDate"))
+        if level_date is None or level_date > at:
+            continue
+        exp = _coerce_dt(row.get("expiration-date") or row.get("expirationDate"))
+        if exp is not None and exp <= at:
+            continue
+        n += 1
+    return n
+
+
 def level_id_of(row: dict[str, Any]) -> str | None:
     """A level row's id, under whichever spelling the payload uses."""
     for key in _LEVEL_ID_KEYS:
