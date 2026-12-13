@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
+  on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
 - Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
   schemas, results, and error envelopes are unchanged; the serialized `tools/list` is
   byte-identical.

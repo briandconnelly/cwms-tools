@@ -59,7 +59,7 @@ dev = [
     "responses>=0.25",
     "vcrpy>=6",
     "ruff>=0.15",
-    "ty>=0.0.1a1",
+    "ty>=1.4",
     "prek>=0.2",
     "jsonschema>=4.26.0",
     "pytest-xdist>=3.9.0",
@@ -123,7 +123,7 @@ include = ["src", "tests"]
 
 [tool.ty.rules]
 # Strict on our own code; permissive on third-party shapes
-unresolved-import = "warn"
+import-not-found = "warn"
 
 # --------------------------------------------------------------------------
 # pytest
