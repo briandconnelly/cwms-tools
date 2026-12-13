@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** an empty or whitespace-only browse `state` now returns
   `invalid_field`; it used to mean no filter. Omit `state` to disable filtering.
 
+- `cwms-tools value get` now checks the shape of every id before fetching any of them, so a
+  malformed id anywhere in the list exits 2 with the usage error and no upstream calls.
+  Previously the ids before it were fetched and their results discarded.
+
 ### Changed
 
 - **Behaviour change:** browse cursors minted before this release (no `order`) are now

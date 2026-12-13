@@ -347,7 +347,11 @@ def _commands() -> list[dict[str, Any]]:
             "reads_stdin": False,
             "latency_class": "slow",
             "supports_partial_failure": True,
-            "partial_failure": "non-zero exit on any item failure; per-item errors inline",
+            "partial_failure": (
+                "non-zero exit on any item failure; per-item errors inline. All ids "
+                "are syntax-checked before any fetch: a malformed id aborts the whole "
+                "command with exit 2, structured stderr and empty stdout"
+            ),
             "arguments": [
                 _arg(
                     "id_specs",
