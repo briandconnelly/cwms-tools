@@ -596,3 +596,55 @@ def test_value_history_window_validation(begin, end, code, field) -> None:
     err = json.loads(result.stderr)["error"]
     assert err["code"] == code
     assert err["details"]["field"] == field
+
+
+_VALID_LEVEL_ROW = {
+    "location-level-id": "FOSS.Elev.Inst.0.Top of Flood",
+    "specified-level-id": "Top of Flood",
+    "level-date": "2000-01-01T00:00:00Z",
+}
+
+
+def _arm_listing(mocked, levels_body: dict) -> None:
+    ts = datetime(2026, 5, 17, 18, tzinfo=UTC)
+    _arm_value(mocked, value=1648.21, ts=ts)
+    mocked.replace(responses.GET, f"{API_ROOT}levels", json=levels_body, status=200)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"levels": [None]}, {"levels": [None, _VALID_LEVEL_ROW]}, {"levels": ["x", 3]}],
+    ids=["only-null", "null-plus-valid", "non-dicts"],
+)
+def test_malformed_levels_listing_degrades_on_cli_and_mcp(configured, body) -> None:
+    """#221 review: a non-record listing element must not crash `--with-status`."""
+    import asyncio
+
+    from cwms_tools.mcp.server import build_server
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_listing(mocked, body)
+        result = runner.invoke(app, ["value", "get", "SWT/FOSS/Elev", "--with-status"])
+    assert result.exit_code == 0, result.stdout
+    cli = json.loads(result.stdout)["results"][0]["data"]
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_listing(mocked, body)
+        out = asyncio.run(
+            build_server().call_tool(
+                "cwms_get_value",
+                arguments={
+                    "office": "SWT",
+                    "name": "FOSS",
+                    "parameter": "Elev",
+                    "with_status": True,
+                },
+            )
+        )
+    structured = out.structured_content or {}
+    mcp = structured.get("result", structured)
+    for data in (cli, mcp):
+        assert data["value"] == 1648.21  # the observation survives
+        assert data["level_lookup_status"] == "lookup_failed"
+        assert data["status_class"] == "unknown"
+        assert data["level_lookup_temporary"] is True

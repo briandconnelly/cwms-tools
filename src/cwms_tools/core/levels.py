@@ -79,7 +79,9 @@ def list_levels(
         )
     payload = data.json if hasattr(data, "json") else data
     rows = _level_entries(payload)
-    if rows is None:
+    # A non-record element is an upstream anomaly like a missing collection: refuse the
+    # whole listing before it is cached (or reaches `level_id_of`).
+    if rows is None or not all(isinstance(r, dict) for r in rows):
         raise empty_collection_error(
             endpoint="/levels", operation="levels listing", field="office_id", value=office
         )
