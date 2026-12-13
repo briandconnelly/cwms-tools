@@ -286,7 +286,11 @@ class Cache:
         (`key in cache` runs one indexed SELECT, no unpickle) and does not refill L1,
         so a later real `get` is still what pays for the load. Bypass answers False
         like `get`. A stored `None` counts as present here; `get` would report it as a
-        miss, but callers never store `None`.
+        miss, but callers never store `None`. A positive answer means the index holds a
+        live row, not that the payload is readable: if a file-backed value's file was
+        removed outside this process, `contains` is True while `get` misses (diskcache
+        swallows the IOError). That needs external damage to the cache directory, costs
+        one extra fetch per damaged key, and heals itself because the fetch re-sets it.
 
         Takes no stripe lock, only the L1 lock on the L1 check. That is sound because
         writers commit L2 before L1: once `delete`/`clear`/`set` has returned, both

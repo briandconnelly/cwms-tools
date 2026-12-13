@@ -850,9 +850,9 @@ def test_contains_miss_does_not_create_the_cache_dir(tmp_path: Path) -> None:
         cache.close()
 
 
-def test_contains_expired_in_l1_but_live_in_l2_is_a_miss_like_get(tmp_path: Path) -> None:
+def test_contains_expired_in_l1_with_l2_absent_is_a_miss(tmp_path: Path) -> None:
     # `get` treats an expired L1 entry as a miss and falls through to L2; so must
-    # `contains`. Here L2 is gone too, so both answer False.
+    # `contains`. Here L2 was deleted, so both answer False.
     clock = _FakeClock()
     cache = Cache(directory=tmp_path / "c", clock=clock)
     try:
@@ -979,3 +979,46 @@ def test_contains_does_not_wait_on_a_stripe_held_by_a_slow_cold_read(
     l2.after_get = during_read
     assert cache.get("k") == "v"
     assert results == [True]
+
+
+def _drop_payload_files(cache: Cache) -> int:
+    """Delete every file-backed `.val` payload, keeping the sqlite index rows."""
+    victims = [p for p in cache.directory.rglob("*.val")]
+    for p in victims:
+        p.unlink()
+    return len(victims)
+
+
+def test_contains_true_for_index_row_whose_payload_file_is_missing_pinned(
+    tmp_path: Path,
+) -> None:
+    # Pinned limit: `contains` reports a live index row, not a readable payload.
+    # With a file-backed value whose file was removed externally, `get` misses
+    # (diskcache swallows the IOError) while `contains` stays True.
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache.set("k", {"blob": "x" * 200_000}, ttl=600)  # > 32 KB: file-backed
+        assert _drop_payload_files(cache) == 1
+        cache._l1.clear()
+        assert cache.contains("k") is True
+        assert cache.get("k") is None
+    finally:
+        cache.close()
+
+
+def test_missing_payload_file_self_heals_after_the_read_path_resets_the_key(
+    tmp_path: Path,
+) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        value = {"blob": "x" * 200_000}
+        cache.set("k", value, ttl=600)
+        _drop_payload_files(cache)
+        cache._l1.clear()
+        assert cache.contains("k") is True and cache.get("k") is None  # disagree
+        cache.set("k", value, ttl=600)  # what the caller's refetch does
+        cache._l1.clear()
+        assert cache.contains("k") is True
+        assert cache.get("k") == value
+    finally:
+        cache.close()
