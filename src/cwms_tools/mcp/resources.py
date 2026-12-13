@@ -108,7 +108,7 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     ],
     # Per-sensor read failures degrade into the profile rows' `error` field
     # rather than failing the call, so only catalog-level failures (plus the
-    # up-front window_hours validation) surface here. An empty profile under a
+    # up-front window_hours validation, `invalid_field`) surface here. An empty profile under a
     # parent id absent from the catalog is `not_found` (#163).
     "cwms_get_profile": [
         "ghost_office",
@@ -116,7 +116,6 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
         "not_found",
         "rate_limited",
         "upstream_error",
-        "usage_error",
     ],
     # Per-office failures are absorbed into coverage.offices_error_skipped rather
     # than failing the call, so this tool returns a result (with coverage) instead
@@ -126,11 +125,10 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     # `invalid_field` (#163).
     "cwms_publishers_for_parameter": ["ghost_office", "invalid_field"],
     "cwms_get_overview_section": ["not_found", "usage_error"],
-    # offices_payload() never raises: core.offices.list_offices() catches both
-    # upstream fetch failure and cache init/read/write failure, degrading to
-    # the documented fallback slice with partial: true instead. So this tool
-    # has no live error path today.
-    "cwms_list_offices": [],
+    # offices_payload() degrades upstream fetch / cache failures to the documented
+    # fallback slice with partial: true; the only error path is the per-call
+    # deadline (executor queue past its budget, #220), reported as upstream_error.
+    "cwms_list_offices": ["upstream_error"],
 }
 
 #: Per-tool latency class (local | cached | network | slow). `slow` flags paths
@@ -165,7 +163,7 @@ TOOL_LATENCY: dict[str, str] = {
 #: `chunk_not_found` -> `not_found` unification) is a fingerprint-bumping change.
 RESOURCE_INVENTORY: list[dict[str, Any]] = [
     {"uri": "cwms://capabilities", "mime_type": "application/json", "error_codes": []},
-    {"uri": "cwms://offices", "mime_type": "application/json", "error_codes": []},
+    {"uri": "cwms://offices", "mime_type": "application/json", "error_codes": ["upstream_error"]},
     {"uri": "cwms://overview", "mime_type": "application/json", "error_codes": []},
     {
         "uri": "cwms://overview/{section_id}{?detail}",
@@ -292,6 +290,18 @@ def capability_contract_payload() -> dict[str, Any]:
                 "either way. One exception: cwms_search_places' `parameter_suggestions` "
                 "is a bare list of similar published codes (advisory alternatives, not "
                 "corrections); to use one, re-call with it as `parameter`."
+            ),
+            "level_lookup_status": (
+                "With `with_status`, `partial` means some applicable levels did not "
+                "resolve: `status_class` is `unknown` (never a reassuring class from "
+                "incomplete data), `thresholds_active` keeps the resolved ones and "
+                "`thresholds_unresolved` lists `{level_id, reason}` for the rest. "
+                "`no_levels`: the listing succeeded, nothing resolved and no read failed "
+                "upstream; retrying will not change it. `lookup_failed`: the listing "
+                "failed, or nothing resolved and at least one read failed (even beside "
+                "non-numeric levels); `level_lookup_temporary` (and `temporary` on each "
+                "`fetch_failed` entry) says whether a retry may help (true) or the "
+                "failure is permanent, e.g. a 404 (false)."
             ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "

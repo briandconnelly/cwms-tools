@@ -24,9 +24,10 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from cwms.api import ApiError
-from requests import RequestException
+from requests import RequestException, Timeout
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
+from cwms_tools.core.deadline import TIMEOUT_RETRY_AFTER_MS
 from cwms_tools.core.errors import (
     CwmsToolsError,
     ErrorCode,
@@ -35,7 +36,7 @@ from cwms_tools.core.errors import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 
 def failure_summary(exc: BaseException) -> str:
@@ -69,12 +70,22 @@ def from_api_error(exc: ApiError, *, endpoint: str, operation: str) -> CwmsTools
 
 
 def from_transport_error(exc: BaseException, *, endpoint: str, operation: str) -> CwmsToolsError:
-    """Temporary envelope for a connection/timeout/retry failure (no HTTP status)."""
+    """Temporary envelope for a connection/timeout/retry failure (no HTTP status).
+
+    A timeout (read/connect, or the per-call deadline, #220) also carries a
+    `retry_after_ms` hint.
+    """
+    timed_out = isinstance(exc, Timeout)
     return CwmsToolsError.of(
         ErrorCode.UPSTREAM_ERROR,
-        f"{operation}: upstream request to {endpoint} failed ({type(exc).__name__}).",
+        f"{operation}: upstream request to {endpoint} "
+        f"{'timed out' if timed_out else 'failed'} ({type(exc).__name__}).",
         endpoints_called=[endpoint],
         temporary=True,
+        retry_after_ms=TIMEOUT_RETRY_AFTER_MS if timed_out else None,
+        reason="Retry later, or raise CWMS_TOOLS_READ_TIMEOUT / CWMS_TOOLS_DEADLINE."
+        if timed_out
+        else None,
     )
 
 
@@ -145,7 +156,7 @@ def require_collection(
 @contextmanager
 def upstream_call(
     endpoint: str, *, operation: str, page_selector: str | None = None
-) -> Iterator[None]:
+) -> Generator[None]:
     """Re-raise upstream failures inside the block as `CwmsToolsError`.
 
     `page_selector` is for a block that pages through `cwms.api.get_with_paging`:

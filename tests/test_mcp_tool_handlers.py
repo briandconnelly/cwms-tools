@@ -654,7 +654,7 @@ ERROR_PROVOCATIONS = [
     ("cwms_describe_place", {"office": "NWO", "name": "BECR"}),
     ("cwms_list_parameters", {"office": "NWO", "name": "BECR"}),
     ("cwms_get_value", {"office": "NWO", "name": "BECR", "parameter": "Elev"}),
-    # window_hours<=0 is a local usage-error guard in core.values.get_profile,
+    # window_hours<=0 is a local invalid_field guard (core.timeutil),
     # so this needs no HTTP mock either (#64: cwms_get_profile was the one tool
     # missing @iserror_aware).
     (

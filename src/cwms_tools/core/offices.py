@@ -24,11 +24,11 @@ from urllib.parse import urljoin
 
 import requests
 from cwms import api as cwms_api
-from requests.adapters import HTTPAdapter
 
 from cwms_tools.core.cache import Cache, build_cache_key, get_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
 from cwms_tools.core.session import current_config
+from cwms_tools.core.transport import mount_bounded
 
 # NW Division district stubs — catalog stubs that publish no operational
 # data in CDA (cwms-overview.md §6.1). Canonical home for this map (#69):
@@ -248,9 +248,8 @@ def _preflight_session_for(source: requests.Session) -> requests.Session:
     global _preflight_session  # noqa: PLW0603
     if _preflight_session is None:
         sess = requests.Session()
-        adapter = HTTPAdapter(max_retries=0)
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
+        # One attempt, but still deadline-aware and with a bounded body read (#220).
+        mount_bounded(sess, pool_size=4, max_attempts=1)
         _preflight_session = sess
     _preflight_session.headers.update(source.headers)
     return _preflight_session
