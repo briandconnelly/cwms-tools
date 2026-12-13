@@ -151,7 +151,8 @@ async def test_modern_era_refuses_subscriptions_listen() -> None:
     assert exc.value.error.code == -32601
 
 
-def test_opt_out_is_instance_local() -> None:
+def test_opt_out_is_instance_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fastmcp.settings, "enable_subscriptions_listen", True)
     before = fastmcp.settings.enable_subscriptions_listen
     ours = build_server()
     other = fastmcp.FastMCP("other")
