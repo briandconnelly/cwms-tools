@@ -393,12 +393,8 @@ class _HookedL2:
         self._inner = inner
         self.after_get: Callable[[], None] | None = None
         self.before_set: Callable[[], None] | None = None
-        self.before_get: Callable[[], None] | None = None
 
     def get(self, *args: Any, **kwargs: Any) -> Any:
-        pre, self.before_get = self.before_get, None
-        if pre is not None:
-            pre()
         result = self._inner.get(*args, **kwargs)
         hook, self.after_get = self.after_get, None
         if hook is not None:
@@ -429,31 +425,105 @@ def hooked(tmp_path: Path) -> Iterator[tuple[Cache, _HookedL2]]:
         _OPEN_L2.clear()
 
 
-def test_stale_l2_refill_does_not_resurrect_after_set(hooked: tuple[Cache, _HookedL2]) -> None:
+def _cold_get_overlapping(hooked: tuple[Cache, _HookedL2], op: Callable[[Cache], object]) -> Any:
+    """Cold `get` whose L2 read overlaps `op` on another thread; returns (result, joined)."""
     cache, l2 = hooked
     l2._inner.set("k", "old", expire=60)
-    l2.after_get = lambda: cache.set("k", "new", ttl=60)
-    cache.get("k")  # read old from L2, then a set lands before the L1 refill
+    threads: list[threading.Thread] = []
+    l2.after_get = lambda: threads.append(_run_blocked(lambda: op(cache)))
+    result = cache.get("k")
+    # The writer is serialized behind the reader's stripe lock: it cannot have landed.
+    assert threads[0].is_alive()
+    assert cache._l1.get("k") == "old"
+    for t in threads:
+        t.join(timeout=5)
+    assert not threads[0].is_alive()
+    return result
+
+
+def test_cold_get_overlapping_set_never_resurrects_stale(
+    hooked: tuple[Cache, _HookedL2],
+) -> None:
+    assert _cold_get_overlapping(hooked, lambda c: c.set("k", "new", ttl=60)) == "old"
+    cache, _ = hooked
     assert cache.get("k") == "new"
     assert cache._l1.get("k") == "new"
 
 
-def test_stale_l2_refill_does_not_resurrect_after_delete(hooked: tuple[Cache, _HookedL2]) -> None:
-    cache, l2 = hooked
-    l2._inner.set("k", "old", expire=60)
-    l2.after_get = lambda: cache.delete("k")
-    cache.get("k")
+def test_cold_get_overlapping_delete_never_resurrects_stale(
+    hooked: tuple[Cache, _HookedL2],
+) -> None:
+    assert _cold_get_overlapping(hooked, lambda c: c.delete("k")) == "old"
+    cache, _ = hooked
     assert cache._l1.get("k") is None
     assert cache.get("k") is None
 
 
-def test_stale_l2_refill_does_not_survive_clear(hooked: tuple[Cache, _HookedL2]) -> None:
-    cache, l2 = hooked
-    l2._inner.set("k", "old", expire=60)
-    l2.after_get = cache.clear
-    cache.get("k")
+def test_cold_get_overlapping_clear_never_resurrects_stale(
+    hooked: tuple[Cache, _HookedL2],
+) -> None:
+    assert _cold_get_overlapping(hooked, lambda c: c.clear()) == "old"
+    cache, _ = hooked
     assert cache._l1.get("k") is None
     assert cache.get("k") is None
+
+
+def test_zero_ttl_replacement_between_clock_sample_and_lookup_is_not_live(
+    tmp_path: Path,
+) -> None:
+    ticks = [100.0]
+    cache: Cache
+    fired = [False]
+
+    def clock() -> float:
+        sampled = ticks[0]
+        ticks[0] += 1.0  # time moves on with every sample
+        if not fired[0]:
+            fired[0] = True
+            # Replacement lands after the reader's sample, with an expiry later than it.
+            cache.set("k", "v", ttl=0)
+        return sampled
+
+    cache = Cache(directory=tmp_path / "c", clock=clock)
+    try:
+        assert cache.get("k") is None
+        assert cache._l1.get("k", now=0.0) is None
+    finally:
+        cache.close()
+
+
+def test_clock_may_reenter_the_cache_without_deadlock(tmp_path: Path) -> None:
+    calls = [0]
+    cache: Cache
+
+    def clock() -> float:
+        calls[0] += 1
+        if calls[0] in {2, 4}:
+            cache.delete("k")
+        if calls[0] in {3, 5}:
+            cache.clear()
+        return time.time()
+
+    cache = Cache(directory=tmp_path / "c", clock=clock)
+    done = threading.Event()
+
+    def work() -> None:
+        try:
+            cache.set("k", "v", ttl=60)
+            cache.get("k")
+            cache.get("missing")
+            cache.set("k2", "v", ttl=60)
+        finally:
+            _close_thread_connections()
+            done.set()
+
+    _OPEN_L2.append(cache._l2)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    assert done.wait(10), "clock re-entry deadlocked"
+    _close_thread_connections()
+    _OPEN_L2.clear()
+    cache.close()
 
 
 def test_concurrent_sets_commit_both_tiers_in_one_order(
@@ -485,41 +555,6 @@ def test_concurrent_sets_commit_both_tiers_in_one_order(
     assert not b_threads[0].is_alive()
     assert l2._inner.get("k") == "B"
     assert cache._l1.get("k") == "B"
-
-
-def test_reader_never_sees_newer_then_older_value(
-    hooked: tuple[Cache, _HookedL2],
-) -> None:
-    """A later non-overlapping get must not return an older value than an earlier get."""
-    cache, l2 = hooked
-    b_l2_done = threading.Event()
-    release = threading.Event()
-    real_l1_set = cache._l1.set
-    paused = [False]
-
-    def l1_set(key: str, value: Any, *, expire_time: float | None) -> None:
-        if paused[0] and value == "B":
-            b_l2_done.set()  # B committed L2 and is paused before updating L1
-            release.wait(5)
-        real_l1_set(key, value, expire_time=expire_time)
-
-    cache._l1.set = l1_set  # type: ignore[method-assign]
-
-    def interleave() -> None:
-        # Runs after the reader's L1 miss + snapshot, before its L2 read.
-        cache.set("k", "A", ttl=60)  # fully completes
-        paused[0] = True
-        _spawn(lambda: cache.set("k", "B", ttl=60))
-        assert b_l2_done.wait(5)
-        threading.Timer(0.3, release.set).start()  # B's set returns later
-
-    l2.before_get = interleave
-    first = cache.get("k")
-    second = cache.get("k")  # starts after `first` returned
-    release.set()
-    assert first in {"A", "B"}
-    if first == "B":
-        assert second == "B"  # old code: second == "A"
 
 
 def test_unrelated_key_not_blocked_by_slow_write(hooked: tuple[Cache, _HookedL2]) -> None:
@@ -677,3 +712,49 @@ def test_failed_l2_delete_and_set_do_not_leave_stale_l1(tmp_path: Path) -> None:
     assert cache._l1.get("k") is None
     cache._l2_store = real
     cache.close()
+
+
+def test_cold_get_never_misses_while_file_backed_value_is_replaced(
+    tmp_path: Path,
+) -> None:
+    """diskcache selects a row, then opens its file; a replacement must not tear that."""
+    cache = Cache(directory=tmp_path / "c")
+    big_a = "A" * 100_000  # > diskcache's 32 KiB min_file_size: stored as a file
+    big_b = "B" * 100_000
+    _OPEN_L2.append(cache._l2)
+    try:
+        cache.set("k", big_a, ttl=60)
+        cache._l1.clear()  # force a cold read
+        disk = cache._l2._disk
+        real_fetch = disk.fetch
+        b_threads: list[threading.Thread] = []
+        release = threading.Event()
+        real_l1_set = cache._l1.set
+
+        def l1_set(key: str, value: Any, *, expire_time: float | None) -> None:
+            if value == big_b:
+                release.wait(5)  # hold B between its L2 commit and its L1 update
+            real_l1_set(key, value, expire_time=expire_time)
+
+        cache._l1.set = l1_set  # type: ignore[method-assign]
+        fired = [False]
+
+        def fetch(*args: Any, **kwargs: Any) -> Any:
+            if not fired[0]:
+                fired[0] = True
+                # The reader has selected A's row; now a replacement tries to commit.
+                b_threads.append(_spawn(lambda: cache.set("k", big_b, ttl=60)))
+                b_threads[0].join(timeout=0.3)
+            return real_fetch(*args, **kwargs)
+
+        disk.fetch = fetch  # type: ignore[method-assign]
+        result = cache.get("k")
+        release.set()
+        for t in b_threads:
+            t.join(timeout=5)
+        assert result in {big_a, big_b}  # 935edce: None (torn read)
+        assert cache.get("k") == big_b
+    finally:
+        _close_thread_connections()
+        _OPEN_L2.clear()
+        cache.close()

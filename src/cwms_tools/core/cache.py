@@ -99,10 +99,10 @@ class _LRU:
     (`None` = never expires), so a long-running process honors namespace TTLs
     without waiting for a restart or an LRU eviction.
 
-    Every operation holds one short in-memory lock (never held across I/O), so
-    lookup + recency bump + expiry removal are atomic. `generation` increments on
-    every mutation (set/delete/clear); `set_if_generation` lets a reader commit a
-    refill only if nothing was written since it started reading the slower tier.
+    Every operation holds one short in-memory lock that is a leaf in the lock order
+    (never held across I/O or while calling out), so lookup + recency bump + expiry
+    removal are atomic. The clock is never called under the lock: callers pass the
+    time they sampled, or `get` samples it before locking.
     """
 
     def __init__(
@@ -114,64 +114,37 @@ class _LRU:
         self._max = max_entries
         self._clock = clock
         self._lock = threading.Lock()
-        self._generation = 0
         self._data: OrderedDict[str, tuple[Any, float | None]] = OrderedDict()
 
-    @property
-    def generation(self) -> int:
-        with self._lock:
-            return self._generation
-
-    def get(self, key: str) -> Any | None:
-        return self.lookup(key)[0]
-
-    def lookup(self, key: str) -> tuple[Any | None, int]:
-        """Atomic `get` that also returns the generation observed with the result."""
-        # Read the clock before taking the (non-reentrant) lock so an injected
-        # clock can never deadlock or block other threads while the lock is held.
-        now = self._clock()
+    def get(self, key: str, *, now: float | None = None) -> Any | None:
+        if now is None:
+            now = self._clock()
         with self._lock:
             entry = self._data.get(key)
             if entry is None:
-                return None, self._generation
+                return None
             value, expire_time = entry
             # Same boundary as diskcache: an entry is live only while expire_time > now.
             if expire_time is not None and expire_time <= now:
                 self._data.pop(key, None)
-                return None, self._generation
+                return None
             self._data.move_to_end(key)
-            return value, self._generation
-
-    def _set_locked(self, key: str, value: Any, expire_time: float | None) -> None:
-        self._generation += 1
-        if key in self._data:
-            self._data.move_to_end(key)
-        self._data[key] = (value, expire_time)
-        while len(self._data) > self._max:
-            self._data.popitem(last=False)
+            return value
 
     def set(self, key: str, value: Any, *, expire_time: float | None) -> None:
         with self._lock:
-            self._set_locked(key, value, expire_time)
-
-    def set_if_generation(
-        self, key: str, value: Any, *, expire_time: float | None, generation: int
-    ) -> bool:
-        """Insert only if no mutation happened since `generation` was read."""
-        with self._lock:
-            if self._generation != generation:
-                return False
-            self._set_locked(key, value, expire_time)
-            return True
+            if key in self._data:
+                self._data.move_to_end(key)
+            self._data[key] = (value, expire_time)
+            while len(self._data) > self._max:
+                self._data.popitem(last=False)
 
     def delete(self, key: str) -> None:
         with self._lock:
-            self._generation += 1
             self._data.pop(key, None)
 
     def clear(self) -> None:
         with self._lock:
-            self._generation += 1
             self._data.clear()
 
 
@@ -181,33 +154,36 @@ _N_STRIPES: Final[int] = 64
 class Cache:
     """Two-tier cache facade. Pass-through `use_cache=False` honored at call sites.
 
-    Coherence guarantee (safe for concurrent use from many threads):
+    Coherence guarantee, for threads sharing one `Cache` instance (not for separate
+    processes sharing a directory: L1 is per process):
 
-    * L1 operations are individually atomic (see `_LRU`).
-    * Writers (`set`, `delete`, `clear`) commit L2 first, then L1, while holding a
-      per-key stripe lock (`clear` holds every stripe). Concurrent writes to the
-      same key therefore commit to both tiers in the same order, so the tiers never
-      disagree about which write won. Writes to keys in different stripes do not
-      block each other, and readers never take a stripe lock.
-    * A `get` that misses L1 records the L1 generation atomically with the miss and
-      reads L2 with no lock held. If the generation is unchanged afterwards, no
-      write, delete or clear overlapped the miss: the L2 value is returned and
-      refills L1. Otherwise the read is retried once under that key's stripe lock
-      (only same-stripe writers wait), where L1 and L2 agree, so a stale L2 read is
-      never written back over or resurrected after a newer write, delete or clear,
-      and a value returned by one `get` is never followed by an older one from a
-      `get` that starts after it returns.
-    * If L2 raises mid-operation, L1 is invalidated for the affected key(s) (all
-      keys for `clear`, which may have removed only some L2 batches) before the
-      exception propagates, so L1 never serves a value L2 no longer holds. A failed
-      `set` leaves the key absent from L1 (L2 may still hold its previous value).
-    * The L1 generation is global, so an unrelated write can suppress a refill
-      (a missed refill or a locked re-read, never a wrong value).
-    * The guarantee covers threads sharing one `Cache` instance, not separate
-      processes sharing a cache directory (L1 is per process).
-    * Operations on one key are linearizable: a `get` concurrent with a write may
-      return the old or new value, but never a value superseded before the `get`
-      began, and never goes backwards relative to a previously returned value.
+    * An L1 hit takes only the short L1 lock; no stripe lock, no disk I/O.
+    * Everything that touches L2 holds the key's stripe lock (1 of 64, chosen by
+      key hash): `set`, `delete`, an L1-miss read in `get` (re-check L1, read L2,
+      refill L1), and `clear` (all stripes, entered in index order). Under a stripe
+      lock L1 and L2 agree for that key, so a cold read never sees a torn file
+      replacement, never refills L1 with a stale value over a newer write, delete or
+      clear, and a value returned by one `get` is never followed by an older one.
+    * Writers commit L2 first, then L1. Per key, operations therefore take effect in
+      stripe-lock order in both tiers. A hit on the old L1 value while a writer is
+      between its two commits is a valid ordering (the write has not returned).
+    * Cost: a slow disk operation blocks other cold reads and writes of keys in the
+      same stripe, and `clear` blocks every cold read and write. L1 hits and keys in
+      other stripes are unaffected.
+    * If L2 raises mid-operation, L1 is invalidated for the affected key(s) (all keys
+      for `clear`, which may have removed only some L2 batches) before the exception
+      propagates, so L1 never serves a value L2 no longer holds. A failed `set` leaves
+      the key absent from L1 (L2 may still hold its previous value).
+    * Expiry is judged against a time sampled once at the start of each public
+      operation, before any lock is taken, so the injected clock never runs under a
+      lock and may itself call the cache. A non-positive TTL is never published to
+      L1, so a stale sample cannot make it look live.
+
+    Lock order (acquire left to right; never the reverse): stripe lock(s) -> L1 lock
+    or `_l2_lock` (leaf locks, never held together or across a callout). `clear`
+    takes all stripes in index order. `close` takes only `_l2_lock`. The module
+    `_state_lock` is outermost and is only held around `Cache()` construction and
+    `close()`; no code holding a stripe lock takes it.
 
     Single-threaded behaviour is unchanged.
     """
@@ -262,29 +238,16 @@ class Cache:
     def get(self, key: str) -> Any | None:
         if self._bypassed():
             return None
-        hit, generation = self._l1.lookup(key)
+        now = self._clock()
+        hit = self._l1.get(key, now=now)
         if hit is not None:
             return hit
-        # Optimistic path, no stripe lock: read L2, then refill L1 with L2's
-        # absolute expiry (not a fresh TTL) only if L1 is provably unchanged since
-        # the miss. Unchanged generation means no write overlapped the L1 miss, and
-        # L2 is monotonic, so returning its value cannot go backwards.
-        value, expire_time = self._l2.get(key, default=None, expire_time=True)
-        if value is None:
-            unchanged = self._l1.generation == generation
-        else:
-            unchanged = self._l1.set_if_generation(
-                key, value, expire_time=expire_time, generation=generation
-            )
-        if unchanged:
-            return value
-        # Some write/delete/clear overlapped the read. L2 may be ahead of L1 (writers
-        # commit L2 first), so returning the L2 value could be followed by an older
-        # L1 value. Re-read under this key's stripe lock, where L1 and L2 agree.
         with self._stripe(key):
-            hit, _ = self._l1.lookup(key)
+            # Re-check: another thread may have filled L1 while we waited.
+            hit = self._l1.get(key, now=now)
             if hit is not None:
                 return hit
+            # Refill L1 with L2's absolute expiry, not a fresh TTL.
             value, expire_time = self._l2.get(key, default=None, expire_time=True)
             if value is not None:
                 self._l1.set(key, value, expire_time=expire_time)
@@ -301,7 +264,11 @@ class Cache:
                 # L2 outcome unknown: drop any L1 copy rather than keep a stale one.
                 self._l1.delete(key)
                 raise
-            self._l1.set(key, value, expire_time=expire_time)
+            if ttl is not None and ttl <= 0:
+                # Never publish an already-expired entry as live in L1.
+                self._l1.delete(key)
+            else:
+                self._l1.set(key, value, expire_time=expire_time)
 
     def delete(self, key: str) -> None:
         if self._bypassed():
