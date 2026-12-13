@@ -713,7 +713,17 @@ def test_threshold_lookup_does_not_start_when_the_budget_is_spent(monkeypatch) -
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("raw", ["9" * 400, "9" * 12, "99999999999", "\u00b2", "1e400"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "9" * 400,
+        "9" * 12,
+        "99999999999",
+        "\u00b2",
+        "1e400",
+        "Wed, 01 Jan 99999999999999999999 00:00:00 GMT",
+    ],
+)
 def test_absurd_retry_after_values_are_capped_or_ignored(raw: str) -> None:
     from cwms_tools.core.errors import retry_after_ms_from_response
 
@@ -722,6 +732,21 @@ def test_absurd_retry_after_values_are_capped_or_ignored(raw: str) -> None:
 
     ms = retry_after_ms_from_response(_R())
     assert ms is None or 0 <= ms <= 86_400_000
+
+
+def test_an_overflowing_retry_after_date_is_ignored(monkeypatch) -> None:
+    """`parsedate_to_datetime` raises OverflowError for absurd years on CPython 3.11-3.13."""
+    from cwms_tools.core import errors
+
+    def boom(_raw: str):
+        raise OverflowError("Python int too large to convert to C int")
+
+    monkeypatch.setattr(errors, "parsedate_to_datetime", boom)
+
+    class _R:
+        headers = {"Retry-After": "Wed, 01 Jan 99999999999999999999 00:00:00 GMT"}  # noqa: RUF012
+
+    assert errors.retry_after_ms_from_response(_R()) is None
 
 
 def test_a_huge_retry_after_is_surfaced_not_slept_and_does_not_crash(scripted, sleeps) -> None:
@@ -759,3 +784,90 @@ def cwms_tools_root() -> str:
     import cwms_tools
 
     return str(pathlib.Path(cwms_tools.__file__).parent)
+
+
+# --------------------------------------------------------------------------
+# Watchdog: header / chunk-size lines trickling in under the read timeout
+# --------------------------------------------------------------------------
+
+
+def _trickle_status_line(h, _n):
+    with contextlib.suppress(OSError):
+        for byte in b"HTTP/1.1 200 OK" + b"K" * 200:
+            h.wfile.write(bytes([byte]))
+            h.wfile.flush()
+            time.sleep(0.1)
+
+
+def _trickle_chunk_size_line(h, _n):
+    h.send_response(200)
+    h.send_header("Transfer-Encoding", "chunked")
+    h.end_headers()
+    with contextlib.suppress(OSError):
+        for _ in range(500):
+            h.wfile.write(b"1")  # a chunk-size line that never ends
+            h.wfile.flush()
+            time.sleep(0.1)
+
+
+@pytest.mark.parametrize("protocol", ["HTTP/1.0", "HTTP/1.1"])
+@pytest.mark.parametrize("script", [_trickle_status_line, _trickle_chunk_size_line])
+def test_trickled_status_or_chunk_lines_stop_at_the_deadline(
+    scripted, monkeypatch, script, protocol
+) -> None:
+    monkeypatch.setattr(_Handler, "protocol_version", protocol)
+    srv = _serve(scripted, script)
+    # Each byte arrives well inside the 5 s read timeout: only a watchdog can stop it.
+    _timeouts(monkeypatch, connect="0.5", read="5", total="0.6")
+    started = time.monotonic()
+    with deadline.scope(), pytest.raises(requests.Timeout) as exc:
+        _session(srv.port).get(f"http://127.0.0.1:{srv.port}/x")
+    assert time.monotonic() - started < 0.9
+    assert isinstance(exc.value, deadline.DeadlineExceeded)
+    assert srv.hits == 1  # a watchdog kill is not retried
+
+
+@pytest.mark.parametrize("protocol", ["HTTP/1.0", "HTTP/1.1"])
+def test_the_attempt_socket_is_always_resolved_for_a_real_connection(
+    scripted, monkeypatch, protocol
+) -> None:
+    """Re-arming and the watchdog both need the live socket; fail loudly if the hook
+    stops capturing it on this CPython/urllib3."""
+    monkeypatch.setattr(_Handler, "protocol_version", protocol)
+    srv = _serve(scripted, lambda h, n: _ok(h))
+    seen: list[object] = []
+    original = transport._Watchdog.register
+    monkeypatch.setattr(
+        transport._Watchdog,
+        "register",
+        lambda self, sock: (seen.append(sock), original(self, sock))[1],
+    )
+    sess = _session(srv.port)
+    for _ in range(2):  # a fresh connection, then (HTTP/1.1) a reused one
+        with deadline.scope():
+            assert sess.get(f"http://127.0.0.1:{srv.port}/x").status_code == 200
+    assert len(seen) == 2
+
+
+def test_the_watchdog_timer_is_cancelled_when_an_attempt_ends(scripted, monkeypatch) -> None:
+    srv = _serve(scripted, lambda h, n: _ok(h))
+    before = threading.active_count()
+    sess = _session(srv.port)
+    with deadline.scope():
+        for _ in range(5):
+            sess.get(f"http://127.0.0.1:{srv.port}/x")
+    time.sleep(0.1)
+    assert threading.active_count() <= before + 1  # no timer thread left per request
+
+
+def test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_queue(
+    one_worker, monkeypatch
+) -> None:
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
+    started = time.monotonic()
+    result = asyncio.run(build_server().call_tool("cwms_list_offices", arguments={}))
+    assert time.monotonic() - started < 1.5
+    assert result.is_error is True
+    err = (result.structured_content or {}).get("result", {})["error"]
+    assert (err["code"], err["temporary"]) == ("upstream_error", True)
+    assert err["retry_after_ms"] == deadline.TIMEOUT_RETRY_AFTER_MS

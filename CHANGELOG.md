@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CWMS_TOOLS_CONNECT_TIMEOUT`, `CWMS_TOOLS_READ_TIMEOUT` and `CWMS_TOOLS_DEADLINE`
   (ignored under `--isolated`; shown by `config show --resolved`). A 5xx
   `upstream_error` now carries `retry_after_ms` when the server sent `Retry-After`.
-  `Retry-After` values are capped at one day when parsed. The `with_status` threshold
+  A watchdog also cuts off slowly trickled status/header/chunk lines at the deadline. `Retry-After` values are capped at one day when parsed. The `with_status` threshold
   wait honors the overall deadline; bounding its threads is tracked in #238.
 
 - `--isolated` now ignores `CWMS_TOOLS_WORKERS` and `CWMS_TOOLS_CACHE_DIR` as

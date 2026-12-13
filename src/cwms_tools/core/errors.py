@@ -223,7 +223,7 @@ def retry_after_ms_from_response(response: Any) -> int | None:
         return seconds * 1000
     try:
         when = parsedate_to_datetime(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)

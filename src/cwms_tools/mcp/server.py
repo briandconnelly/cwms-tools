@@ -440,8 +440,11 @@ def build_server() -> FastMCP:
         as `cwms://offices`, including NW rollup guidance (query NWDM/NWDP,
         not the NWO/NWK/NWS/NWP/NWW stubs).
         """
-        with deadline.scope():
-            payload = await run_sync(offices_payload)
+        try:
+            with deadline.scope():
+                payload = await run_sync(offices_payload)
+        except CwmsToolsError as err:
+            return error_ref(err)
         return OfficesResponse.model_validate(payload)
 
     # ----------------------------------------------------------------------
