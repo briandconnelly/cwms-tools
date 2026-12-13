@@ -15,7 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depth order, and failed sensors, `partial` and `partial_reasons` are unchanged; a sensor not
   started when the per-call deadline runs out gets the same temporary `upstream_error` row a
   failed read gets. Reads use the shared `concurrency.map_bounded` (bounded, serial with
-  `CWMS_TOOLS_WORKERS=1`).
+  `CWMS_TOOLS_WORKERS=1`). One precedence change: the deadline is checked before each sensor's
+  read starts, so a sensor whose turn begins after the budget is spent reports the temporary
+  `upstream_error` even where the serial read would have answered from cache without HTTP
+  (e.g. a permanent `not_found`); a retry returns the cached answer. An unexpected error on
+  one sensor still stops the remaining reads from starting, and a ghost sensor read no longer
+  triggers the office-wide timeseries catalog fetch (the profile row keeps only the error code).
 - `cwms_search_places` / `cwms-tools search` now fetch the budgeted offices of one call
   concurrently instead of one after another (refs #231, part a). Results, partial reasons,
   skipped offices and repair hints keep their serial order and content. The new shared
