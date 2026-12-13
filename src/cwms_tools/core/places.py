@@ -68,6 +68,14 @@ def _normalize_state_arg(state: str | None, *, office: str | list[str] | None) -
             value=state,
             reason="`state` selects the offices to search; drop one of the two.",
         )
+    return _validate_state_code(state)
+
+
+def _validate_state_code(state: str) -> str:
+    """Upper-cased two-letter state code; an unknown or blank code is `invalid_field`.
+
+    Shared by search (`_normalize_state_arg`, which adds office exclusivity) and
+    browse (#229, where `state` is a row filter that combines with `office`)."""
     offices.offices_for_state(state)  # raises invalid_field for an unknown code
     return state.strip().upper()
 
@@ -1138,7 +1146,14 @@ def browse_region(
     Pass the opaque `next_cursor` from a prior response as `cursor` to fetch
     the next page. The cursor encodes the request fingerprint; passing a cursor
     from a different request (different office/state/bbox/kind) raises
-    ``INVALID_CURSOR``.
+    ``INVALID_CURSOR``. A cursor also pins the ordered row identities, so a
+    result that reordered at the same count, or a cursor minted before that
+    guard existed (no `order`), is rejected with ``INVALID_CURSOR``: restart
+    without `cursor`.
+
+    `state` is a two-letter USPS code, validated before any upstream call
+    (unknown -> `invalid_field`) and echoed upper-cased. Unlike search it
+    combines with `office` as a row-level filter.
 
     `kind` filters on the catalog row's `location_kind` (case-insensitive;
     rows with no kind never match). It reflects the catalog's classification,
@@ -1150,10 +1165,13 @@ def browse_region(
         limit = None  # 0 means "no cap"
 
     norm_kind = _normalize_kind(kind)
+    # Validate before any upstream work (the office-directory call) and use the
+    # canonical code for the filter, the cursor hash, and the echo (#229).
+    state_code = _validate_state_code(state) if state is not None else None
     office = offices.require_known_office(office)
     # Hash the upper-cased code: a cursor minted while the office directory was
     # on fallback (`swt` passed through) must still validate after recovery.
-    req = _browse_request_hash(office=office.upper(), bbox=bbox, state=state, kind=norm_kind)
+    req = _browse_request_hash(office=office.upper(), bbox=bbox, state=state_code, kind=norm_kind)
     decoded: dict[str, Any] | None = None
     offset = 0
     if cursor is not None:
@@ -1168,15 +1186,19 @@ def browse_region(
         offset = pagination.validate_continuation(decoded, kind="browse_region", req=req)
 
     enriched = catalog.enrich_locations(office, use_cache=use_cache)
-    rows = _filter_browse_rows(enriched, state=state, kind=norm_kind, bbox=bbox)
+    rows = _filter_browse_rows(enriched, state=state_code, kind=norm_kind, bbox=bbox)
 
     # Data-bearing first, then ghosts; stable by office/name. Mirrors
     # `cwms_search_places` so a capped browse keeps the useful rows.
     rows = sorted(rows, key=lambda r: (-r["parameter_count"], r["office_id"], r["name"]))
     total_count = len(rows)
     ghost_count = sum(1 for r in rows if r["parameter_count"] == 0)
+    # Hash the complete sorted filtered identity list before slicing, as search
+    # does (#190): a same-count reorder between pages would skip/repeat rows.
+    order = pagination.request_hash({"rows": [[r["office_id"], r["name"]] for r in rows]})
     if decoded is not None:
         pagination.ensure_total(decoded, total=total_count)  # catalog-shift guard
+        pagination.ensure_order(decoded, order=order)  # legacy cursors lack `order`
     if limit is None:
         rows = rows[offset:]
         has_more = False
@@ -1192,6 +1214,7 @@ def browse_region(
                 "off": offset + limit,
                 "req": req,
                 "total": total_count,
+                "order": order,
             }
         )
 
@@ -1212,7 +1235,7 @@ def browse_region(
     response: dict[str, Any] = {
         "office": office,
         "bbox": _bbox_to_dict(bbox),
-        "state": state,
+        "state": state_code,
         "result_count": len(rows),
         "ghost_count": ghost_count,
         "total_count": total_count,
@@ -1276,7 +1299,8 @@ def _browse_request_hash(
     """Cursor fingerprint for a browse request.
 
     `kind` joins the hash only when set, so the no-kind hash input is
-    byte-identical to the pre-#133 form and existing cursors still validate.
+    byte-identical to the pre-#133 form. (That does not keep old cursors
+    usable: browse cursors also need a matching `order`, #229.)
     """
     parts: dict[str, Any] = {"office": office, "bbox": _bbox_to_dict(bbox), "state": state}
     if kind is not None:
