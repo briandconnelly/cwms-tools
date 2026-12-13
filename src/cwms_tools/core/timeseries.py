@@ -318,8 +318,7 @@ def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     Unparseable timestamps are never selected; of points at the identical
     instant the last-listed wins.
     """
-    ordered = timeutil.sort_chronologically([v for v in values if v.get("value") is not None])
-    return ordered[-1] if ordered else None
+    return timeutil.latest_point([v for v in values if v.get("value") is not None])
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:

@@ -36,14 +36,35 @@ def timestamp_sort_key(point: dict[str, Any]) -> tuple[int, float]:
 
 
 def sort_chronologically(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Points with a parseable timestamp, oldest first.
+    """Points with a parseable timestamp, oldest first (each parsed once).
 
     Unparseable/missing timestamps are excluded (they can't be ordered, so they
     must never become first/last/latest). The sort is stable: points at the
     identical instant keep their input order, so the *last-listed* of a tie is
     the one reported as latest/last.
     """
-    return sorted(
-        (p for p in points if parse_point_timestamp(p) is not None),
-        key=timestamp_sort_key,
-    )
+    keyed: list[tuple[float, dict[str, Any]]] = []
+    for point in points:
+        parsed = parse_point_timestamp(point)
+        if parsed is not None:
+            keyed.append((parsed.timestamp(), point))
+    keyed.sort(key=lambda kp: kp[0])
+    return [p for _, p in keyed]
+
+
+def latest_point(points: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Chronologically latest point with a parseable timestamp, in one pass.
+
+    Each timestamp is parsed once. Of points at the identical instant the
+    last-listed wins (`>=`), matching `sort_chronologically`.
+    """
+    best: dict[str, Any] | None = None
+    best_ts = 0.0
+    for point in points:
+        parsed = parse_point_timestamp(point)
+        if parsed is None:
+            continue
+        ts = parsed.timestamp()
+        if best is None or ts >= best_ts:
+            best, best_ts = point, ts
+    return best

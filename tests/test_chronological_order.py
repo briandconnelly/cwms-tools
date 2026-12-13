@@ -67,3 +67,9 @@ def test_timeutil_helpers() -> None:
     naive = timeutil.parse_point_timestamp({"timestamp": "2026-05-17T18:00:00"})
     assert naive is not None and naive.utcoffset() == timedelta(0)
     assert timeutil.sort_chronologically([{"timestamp": None}, FRAC, WHOLE]) == [WHOLE, FRAC]
+
+
+def test_timeutil_latest_point() -> None:
+    assert timeutil.latest_point([]) is None
+    assert timeutil.latest_point([{"timestamp": "bad"}]) is None
+    assert timeutil.latest_point([FRAC, WHOLE]) == FRAC
