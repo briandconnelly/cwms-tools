@@ -641,6 +641,12 @@ _flights_lock = threading.Lock()
 _flights: dict[tuple[str, str, str, str, datetime], _Flight] = {}
 
 
+def pending_lookups() -> int:
+    """Number of threshold lookups currently in flight (diagnostics and tests)."""
+    with _flights_lock:
+        return len(_flights)
+
+
 def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
     """Join the flight for `key`, starting it if absent; None when the cap refuses a new key."""
     with _flights_lock:
@@ -651,6 +657,13 @@ def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
             return None
         flight = _flights[key] = _Flight()
 
+    def _finish() -> None:
+        # Signal and unregister in one critical section: no window where a new caller
+        # sees neither the entry nor the result and starts a duplicate lookup.
+        with _flights_lock:
+            _flights.pop(key, None)
+            flight.done.set()
+
     def _target() -> None:
         try:
             # Shared work gets its own transport deadline, not the first caller's.
@@ -658,25 +671,24 @@ def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
                 flight.result = _resolve_raw(
                     office=key[0], location=key[1], parameter=key[2], unit=key[3], at=key[4]
                 )
-        except BaseException as exc:
+        except Exception as exc:
             flight.error = exc
         finally:
-            with _flights_lock:
-                _flights.pop(key, None)
-            flight.done.set()
+            _finish()
 
-    # A fresh empty context: never inherit the starting caller's deadline.
-    thread = threading.Thread(
-        target=contextvars.Context().run,
-        args=(_target,),
-        name=f"cwms-tools-thresholds-{key[0]}/{key[1]}/{key[2]}",
-        daemon=True,
-    )
     try:
+        # A fresh empty context: never inherit the starting caller's deadline.
+        thread = threading.Thread(
+            target=contextvars.Context().run,
+            args=(_target,),
+            name=f"cwms-tools-thresholds-{key[0]}/{key[1]}/{key[2]}",
+            daemon=True,
+        )
         thread.start()
-    except BaseException:
-        with _flights_lock:
-            _flights.pop(key, None)
+    except BaseException as exc:
+        # Construction or start failed: joiners must not wait out their timeout.
+        flight.error = exc
+        _finish()
         raise
     return flight
 

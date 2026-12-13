@@ -8,6 +8,7 @@ import textwrap
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import cwms
@@ -52,9 +53,8 @@ def _call(
 def _wait_idle(limit: float = 10.0) -> None:
     end = time.monotonic() + limit
     while time.monotonic() < end:
-        with values._flights_lock:
-            if not values._flights:
-                return
+        if values.pending_lookups() == 0:
+            return
         time.sleep(0.01)
     raise AssertionError("pending lookups never drained")
 
@@ -68,6 +68,7 @@ class Upstream:
 
     def __init__(self) -> None:
         self.gate = threading.Event()
+        self.started = threading.Event()
         self.lists = 0
         self.fetches = 0
         self.fail_lists = 0
@@ -76,6 +77,7 @@ class Upstream:
     def list_levels(self, *_a: object, **_k: object) -> list[dict[str, Any]]:
         with self.lock:
             self.lists += 1
+            self.started.set()
             fail = self.fail_lists > 0
             self.fail_lists -= 1 if fail else 0
         assert self.gate.wait(15)
@@ -112,9 +114,21 @@ def test_repeated_timeouts_for_one_key_start_one_lookup_and_one_thread(upstream)
 
 
 def test_a_later_caller_joins_the_lookup_and_each_classifies_its_own_observation(
-    upstream,
+    upstream, monkeypatch
 ) -> None:
     results: dict[str, tuple] = {}
+    joined = threading.Event()
+    calls = {"n": 0}
+    real_start = values._start_flight
+
+    def counting_start(key):
+        flight = real_start(key)
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            joined.set()
+        return flight
+
+    monkeypatch.setattr(values, "_start_flight", counting_start)
 
     def run(name: str, observation: float) -> None:
         results[name] = _call(timeout=10.0, observation=observation)
@@ -125,9 +139,8 @@ def test_a_later_caller_joins_the_lookup_and_each_classifies_its_own_observation
     ]
     for t in threads:
         t.start()
-    while upstream.lists < 1:
-        time.sleep(0.01)
-    time.sleep(0.2)  # let the second caller join before the lookup finishes
+    assert upstream.started.wait(5), "lookup never started"
+    assert joined.wait(5), f"second caller never joined (calls={calls['n']})"
     upstream.gate.set()
     for t in threads:
         t.join(10)
@@ -149,7 +162,7 @@ def test_distinct_keys_are_capped_and_refused_immediately(upstream) -> None:
     assert time.monotonic() - started < SLACK_S  # unfixed: waits the whole 10 s
     assert out == ([], "unknown", "timed_out")
     assert upstream.lists == values.MAX_PENDING_LOOKUPS
-    assert len(values._flights) == values.MAX_PENDING_LOOKUPS
+    assert values.pending_lookups() == values.MAX_PENDING_LOOKUPS
 
 
 def test_registry_empties_after_success_failure_and_late_completion(upstream) -> None:
@@ -161,7 +174,7 @@ def test_registry_empties_after_success_failure_and_late_completion(upstream) ->
     _wait_idle()
     upstream.gate.clear()
     assert _call()[2] == "timed_out"
-    assert len(values._flights) == 1
+    assert values.pending_lookups() == 1
     upstream.gate.set()
     _wait_idle()
 
@@ -192,8 +205,10 @@ def test_a_waiter_stops_at_its_own_deadline_but_the_lookup_has_a_fresh_one(
         monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "20")  # what a fresh scope() would grant
         assert _call(timeout=10.0)[2] == "timed_out"
     assert time.monotonic() - started < 0.3 + SLACK_S
-    time.sleep(0.1)
-    assert seen
+    end = time.monotonic() + 5
+    while not seen and time.monotonic() < end:
+        time.sleep(0.01)
+    assert seen, "lookup never started"
     assert seen[0] is not None
     assert seen[0] > 5  # its own scope() at the configured budget, not the caller's ~0.3 s
 
@@ -252,7 +267,9 @@ def test_workers_one_keeps_upstream_concurrency_at_one_without_deadlock(
             levels.list_levels("SWT", location="CCC", parameter="Elev")
 
         started = time.monotonic()
-        concurrency.run_bounded(tool_call)
+        monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "20")  # a regression fails, never hangs
+        with deadline.scope():
+            concurrency.run_bounded(tool_call)
         assert time.monotonic() - started < 2 * 0.5 + 3 * SLACK_S
         assert [o[2] for o in outs] == ["timed_out", "timed_out"]
         _wait_idle()
@@ -315,3 +332,112 @@ def test_cli_process_exits_promptly_with_an_abandoned_lookup() -> None:
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "timed_out"
     assert time.monotonic() - started < 20  # the abandoned lookup sleeps for 60 s
+
+
+# --------------------------------------------------------------------------
+# Failure injection and completion race
+# --------------------------------------------------------------------------
+
+
+def test_a_failed_watchdog_start_releases_the_upstream_permit(monkeypatch) -> None:
+    import requests
+
+    from cwms_tools.core import transport
+
+    monkeypatch.setenv("CWMS_TOOLS_WORKERS", "1")
+    concurrency._reset_for_tests()
+
+    def boom(_left: object) -> None:
+        raise RuntimeError("cannot start timer")
+
+    monkeypatch.setattr(transport, "_Watchdog", boom)
+    sess = requests.Session()
+    transport.mount_bounded(sess, pool_size=2)
+    try:
+        # keep the traceback (and so any stranded frame locals) alive: CPython would
+        # otherwise release a leaked permit by garbage-collecting its generator
+        with pytest.raises(RuntimeError, match="cannot start timer") as excinfo:
+            sess.get("http://127.0.0.1:9/x")
+        monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "1")
+        with deadline.scope(), concurrency.upstream_slot():  # would time out if stranded
+            pass
+        assert excinfo.value is not None
+    finally:
+        concurrency._reset_for_tests()
+
+
+def test_a_thread_start_failure_signals_joiners_and_clears_the_entry(upstream, monkeypatch) -> None:
+    joined = threading.Event()
+    real_start = values._start_flight
+    calls = {"n": 0}
+
+    def counting_start(key):
+        flight = real_start(key)
+        calls["n"] += 1
+        joined.set()  # only a joiner returns: the starter's call raises
+        return flight
+
+    class FailingThread:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            pass
+
+        def start(self) -> None:
+            assert joined.wait(5), "joiner never joined"
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(values, "_start_flight", counting_start)
+    monkeypatch.setattr(
+        values, "threading", SimpleNamespace(Thread=FailingThread, Event=threading.Event)
+    )
+    out: list[Any] = []
+
+    def joiner() -> None:
+        while values.pending_lookups() == 0:  # wait for the starter's entry
+            time.sleep(0.005)
+        started = time.monotonic()
+        out.append((_call(timeout=10.0), time.monotonic() - started))
+
+    t = threading.Thread(target=joiner)
+    t.start()
+    with pytest.raises(RuntimeError, match="can't start"):
+        _call(timeout=10.0)
+    t.join(10)
+    ((result, elapsed),) = out
+    assert result == ([], "unknown", "unavailable")
+    assert elapsed < SLACK_S  # signalled, not left to wait out its 10 s
+    assert values.pending_lookups() == 0
+    assert upstream.lists == 0
+
+
+def test_a_thread_construction_failure_clears_the_entry(upstream, monkeypatch) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("cannot construct")
+
+    monkeypatch.setattr(values, "threading", SimpleNamespace(Thread=boom, Event=threading.Event))
+    with pytest.raises(RuntimeError, match="cannot construct"):
+        _call()
+    assert values.pending_lookups() == 0
+
+
+def test_done_is_signalled_in_the_same_critical_section_as_unregistering(
+    upstream, monkeypatch
+) -> None:
+    held: list[bool] = []
+
+    class SpyEvent(threading.Event):
+        def set(self) -> None:
+            held.append(values._flights_lock.locked())
+            super().set()
+
+    real = values._Flight
+
+    def spy_flight() -> Any:
+        f = real()
+        f.done = SpyEvent()
+        return f
+
+    monkeypatch.setattr(values, "_Flight", spy_flight)
+    upstream.gate.set()
+    assert _call(timeout=10.0)[2] == "computed"
+    _wait_idle()
+    assert held == [True]
