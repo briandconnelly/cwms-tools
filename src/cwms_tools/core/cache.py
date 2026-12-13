@@ -131,6 +131,21 @@ class _LRU:
             self._data.move_to_end(key)
             return value
 
+    def contains(self, key: str, *, now: float) -> bool:
+        """Liveness check for `key` at `now`: no recency bump, never returns the value.
+
+        An expired entry is dropped, exactly as `get` does.
+        """
+        with self._lock:
+            entry = self._data.get(key)
+            if entry is None:
+                return False
+            expire_time = entry[1]
+            if expire_time is not None and expire_time <= now:
+                self._data.pop(key, None)
+                return False
+            return True
+
     def set(self, key: str, value: Any, *, expire_time: float | None) -> None:
         with self._lock:
             if key in self._data:
@@ -167,6 +182,8 @@ class Cache:
     * Writers commit L2 first, then L1. Per key, operations therefore take effect in
       stripe-lock order in both tiers. A hit on the old L1 value while a writer is
       between its two commits is a valid ordering (the write has not returned).
+    * `contains` (membership without loading the value) takes no stripe lock; see its
+      docstring for why that preserves the guarantees above.
     * Cost: a slow disk operation blocks other cold reads and writes of keys in the
       same stripe, and `clear` blocks every cold read and write. L1 hits and keys in
       other stripes are unaffected.
@@ -261,6 +278,33 @@ class Cache:
             if value is not None:
                 self._l1.set(key, value, expire_time=expire_time)
             return value
+
+    def contains(self, key: str) -> bool:
+        """True iff `get(key)` would find a live entry, without loading the value.
+
+        For presence probes (#234): an L2-only hit answers from diskcache's index
+        (`key in cache` runs one indexed SELECT, no unpickle) and does not refill L1,
+        so a later real `get` is still what pays for the load. Bypass answers False
+        like `get`. A stored `None` counts as present here; `get` would report it as a
+        miss, but callers never store `None`. A positive answer means the index holds a
+        live row, not that the payload is readable: if a file-backed value's file was
+        removed outside this process, `contains` is True while `get` misses (diskcache
+        swallows the IOError). That needs external damage to the cache directory, costs
+        one extra fetch per damaged key, and heals itself because the fetch re-sets it.
+
+        Takes no stripe lock, only the L1 lock on the L1 check. That is sound because
+        writers commit L2 before L1: once `delete`/`clear`/`set` has returned, both
+        tiers agree, so a completed `delete` or `clear` is never followed by True. A
+        probe racing an in-flight writer may see either side, a valid ordering since
+        that write has not returned. It never waits behind a slow disk operation.
+        """
+        if self._bypassed():
+            return False
+        if self._l1.contains(key, now=self._clock()):
+            return True
+        if self._l2_store is None and not self._dir.exists():
+            return False
+        return key in self._l2
 
     def set(self, key: str, value: Any, *, ttl: int | None) -> None:
         if self._bypassed():
