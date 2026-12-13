@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cwms_get_profile` / `cwms-tools value profile` now read a string's depth sensors
+  concurrently instead of one after another (refs #237). The profile keeps its
+  shallow-to-deep order, the top-level `unit` still comes from the first successful sensor in
+  depth order, and failed sensors, `partial` and `partial_reasons` are unchanged; a sensor not
+  started when the per-call deadline runs out gets the same temporary `upstream_error` row a
+  failed read gets. Reads use the shared `concurrency.map_bounded` (bounded, serial with
+  `CWMS_TOOLS_WORKERS=1`).
 - `cwms_search_places` / `cwms-tools search` now fetch the budgeted offices of one call
   concurrently instead of one after another (refs #231, part a). Results, partial reasons,
   skipped offices and repair hints keep their serial order and content. The new shared
