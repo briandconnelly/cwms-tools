@@ -20,13 +20,21 @@ from __future__ import annotations
 
 import functools
 import json
-from datetime import timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
 
-from cwms_tools.core import concurrency, offices, places, publishers_index, shaping, values
+from cwms_tools.core import (
+    concurrency,
+    deadline,
+    offices,
+    places,
+    publishers_index,
+    shaping,
+    timeutil,
+    values,
+)
 from cwms_tools.core.errors import (
     CwmsToolsError,
     ErrorCode,
@@ -463,13 +471,16 @@ def register_value_tools(mcp: FastMCP) -> None:
         parameter: Annotated[str, _PARAMETER_HINT],
         window_hours: Annotated[
             int,
-            "How far back to search for the most recent value, in hours.",
+            "How far back to search for the most recent value, in hours (1 to 8784).",
         ] = 24,
         unit: Annotated[Literal["EN", "SI"], _UNIT_HINT] = "EN",
         with_status: Annotated[
             bool,
             "Classify vs Location Levels (~1.5 s on SWT/FOSS; big offices often "
-            "hit the 8 s cap: value kept, level_lookup_status 'timed_out').",
+            "hit the 8 s cap: value kept, level_lookup_status 'timed_out'). "
+            "level_lookup_status is skipped|computed|partial|timed_out|no_levels|"
+            "lookup_failed; 'partial' = some levels unresolved (status_class "
+            "'unknown', see thresholds_unresolved).",
         ] = False,
         detail: Detail = Detail.SUMMARY,
     ) -> ValueWithContextResponse | ErrorRef:
@@ -479,12 +490,16 @@ def register_value_tools(mcp: FastMCP) -> None:
         threshold lookup (value kept on timeout) and carries `status_class`/
         `thresholds_active`. Auto-selects the canonical timeseries id.
         """
+        try:
+            window = timeutil.window_from_hours(window_hours)
+        except CwmsToolsError as err:
+            return error_ref(err)
         raw = await _safe(
             values.get_value,
             office,
             name,
             parameter,
-            window=timedelta(hours=window_hours),
+            window=window,
             unit=unit,
             classify_against_levels=with_status,
             _repair_call=(
@@ -619,7 +634,7 @@ def register_value_tools(mcp: FastMCP) -> None:
         ],
         window_hours: Annotated[
             int,
-            "How far back to search for each sensor's most recent value, in hours.",
+            "How far back to search for each sensor's most recent value, in hours (1 to 8784).",
         ] = 24,
         unit: Annotated[Literal["EN", "SI"], "Unit system: 'EN' (ft, °F) or 'SI' (m, °C)."] = "EN",
         detail: Detail = Detail.SUMMARY,
@@ -631,12 +646,16 @@ def register_value_tools(mcp: FastMCP) -> None:
         degrades to `value: null` + `error` rather than failing the whole
         profile; when none match, `note` explains recovery.
         """
+        try:
+            window = timeutil.window_from_hours(window_hours)
+        except CwmsToolsError as err:
+            return error_ref(err)
         raw = await _safe(
             values.get_profile,
             office,
             name,
             parameter,
-            window=timedelta(hours=window_hours),
+            window=window,
             unit=unit,
             _repair_call=(
                 "cwms_get_profile",
@@ -753,7 +772,8 @@ async def _safe(
     tool whose argument is `offices`).
     """
     try:
-        return await concurrency.run_sync(fn, *args, **kwargs)
+        with deadline.scope():
+            return await concurrency.run_sync(fn, *args, **kwargs)
     except CwmsToolsError as err:
         details = err.envelope.details
         if _field_names and details is not None and details.field in _field_names:

@@ -158,6 +158,12 @@ Use streamable HTTP for shared or remote deployment:
 uv run cwms-tools mcp serve --transport streamable-http --host 127.0.0.1 --port 8765
 ```
 
+The server speaks both MCP protocol eras over either transport, negotiated per
+connection: the sessionless `2026-07-28` revision and the `2025-11-25`
+initialize handshake. Its catalog is static, so on `2026-07-28` connections it
+advertises no `listChanged` or `resources.subscribe` and does not serve
+`subscriptions/listen`. Handshake-era capabilities are FastMCP's defaults.
+
 Claude Code config example:
 
 ```jsonc
@@ -200,6 +206,9 @@ Resources:
 | `CWMS_TOOLS_API_ROOT` | Override the CWMS Data API root. |
 | `CWMS_TOOLS_CACHE_DIR` | Override the disk cache location. |
 | `CWMS_TOOLS_WORKERS` | Set bounded worker concurrency. |
+| `CWMS_TOOLS_CONNECT_TIMEOUT` | Per-attempt connect timeout in seconds (default 5). |
+| `CWMS_TOOLS_READ_TIMEOUT` | Per-attempt socket read timeout in seconds (default 30). |
+| `CWMS_TOOLS_DEADLINE` | Overall time budget per tool call in seconds, retries included (default 60). |
 | `CWMS_TOOLS_REPO_URL` | Override the repository URL advertised in the user agent. |
 | `CWMS_TOOLS_USER_AGENT_EXTRA` | Append extra text to the user agent. |
 | `CWMS_TOOLS_OPERATOR_EMAIL` | Send a contact email via the `From` header. |

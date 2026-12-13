@@ -539,7 +539,7 @@ def test_list_offices_tool_omits_absent_fields_on_fallback_records(
 def test_capabilities_advertise_list_offices_tool(server) -> None:
     payload = _read_json(server, "cwms://capabilities")
     assert "cwms_list_offices" in payload["tools"]
-    assert payload["tool_error_codes"]["cwms_list_offices"] == []
+    assert payload["tool_error_codes"]["cwms_list_offices"] == ["upstream_error"]
     assert payload["tool_latency"]["cwms_list_offices"] == "cached"
 
 

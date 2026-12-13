@@ -16,6 +16,7 @@ from cwms_tools import __version__ as PKG_VERSION
 from cwms_tools.cli.commands.env import READ_VARS, SECRET_VARS
 from cwms_tools.cli.render import emit
 from cwms_tools.core import fingerprint as fp
+from cwms_tools.core import timeutil
 from cwms_tools.core.errors import ErrorCode, exit_code_for
 from cwms_tools.mcp.resources import RESOURCE_INVENTORY, TOOL_INVENTORY
 
@@ -57,6 +58,8 @@ def _opt(
     required: bool = False,
     repeatable: bool = False,
     help: str = "",
+    minimum: int | None = None,
+    maximum: int | None = None,
 ) -> dict[str, Any]:
     rec: dict[str, Any] = {
         "name": name,
@@ -68,6 +71,10 @@ def _opt(
         rec["default"] = default
     if enum is not None:
         rec["enum"] = enum
+    if minimum is not None:
+        rec["minimum"] = minimum
+    if maximum is not None:
+        rec["maximum"] = maximum
     if help:
         rec["help"] = help
     return rec
@@ -343,7 +350,14 @@ def _commands() -> list[dict[str, Any]]:
                 )
             ],
             "options": [
-                _opt("--window-hours", "integer", default=24),
+                _opt(
+                    "--window-hours",
+                    "integer",
+                    default=24,
+                    minimum=1,
+                    maximum=timeutil.MAX_WINDOW_HOURS,
+                    help="Look-back in whole hours, 1 to 8784 (invalid_field outside).",
+                ),
                 _opt("--unit", "string", default="EN", enum=["EN", "SI"]),
                 _opt(
                     "--with-status",
@@ -369,7 +383,8 @@ def _commands() -> list[dict[str, Any]]:
                 "level; big offices often hit the 8 s budget, and on timeout the "
                 "value is still returned). Pass --with-status to opt in; the "
                 "response always carries `level_lookup_status` so callers can distinguish "
-                "skipped/computed/timed_out/unavailable."
+                "skipped/computed/partial/timed_out/no_levels/lookup_failed; "
+                "`partial` forces status_class `unknown` and lists `thresholds_unresolved`."
             ),
         },
         {
@@ -450,7 +465,14 @@ def _commands() -> list[dict[str, Any]]:
                 )
             ],
             "options": [
-                _opt("--window-hours", "integer", default=24),
+                _opt(
+                    "--window-hours",
+                    "integer",
+                    default=24,
+                    minimum=1,
+                    maximum=timeutil.MAX_WINDOW_HOURS,
+                    help="Look-back in whole hours, 1 to 8784 (invalid_field outside).",
+                ),
                 _opt("--unit", "string", default="EN", enum=["EN", "SI"]),
                 _opt("--detail", "string", default="summary", enum=["summary", "full"]),
             ],

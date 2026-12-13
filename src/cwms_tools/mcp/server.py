@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
+import fastmcp
 from fastmcp import FastMCP
 from fastmcp.exceptions import McpError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 
 from cwms_tools import ISSUES_URL
 from cwms_tools import __version__ as PKG_VERSION
-from cwms_tools.core import overview
+from cwms_tools.core import deadline, overview
 from cwms_tools.core._compact import CompactDumpMixin
 from cwms_tools.core.concurrency import run_sync
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
@@ -138,6 +139,37 @@ def _overview_source() -> SourceMeta:
 _RESOURCE_NOT_FOUND = -32602
 
 
+def _disable_subscriptions_listen(mcp: FastMCP) -> None:
+    """Stop this server, and only this one, from serving `subscriptions/listen`.
+
+    The catalog is static (tools and resources never change at runtime), so on
+    2026-07-28 connections the server advertises no `listChanged`/`subscribe`
+    and answers `subscriptions/listen` with -32601, as it did before FastMCP
+    4.2.5 began serving listen by default. FastMCP offers only a process-global
+    switch (`settings.enable_subscriptions_listen`), which would also change
+    unrelated servers in the process, so this undoes the per-instance wiring
+    instead: the SDK advertises listen exactly when its handler is registered,
+    and `FastMCP.notify_*` is a no-op without a subscription bus.
+
+    Relies on two private attributes; fails loudly at build time, and the
+    protocol-era tests fail, if a FastMCP upgrade moves them.
+    """
+    low = mcp._mcp_server
+    handlers = low._request_handlers
+    if "subscriptions/listen" not in handlers or not hasattr(low, "subscriptions"):
+        if fastmcp.settings.enable_subscriptions_listen:
+            msg = (
+                "FastMCP's subscriptions/listen wiring moved; update _disable_subscriptions_listen"
+            )
+            raise RuntimeError(msg)
+        return
+    del handlers["subscriptions/listen"]
+    low.subscriptions = None
+
+
+_RESOURCE_INTERNAL_ERROR = -32603
+
+
 def _raise_resource_not_found(
     *, field: str, offending_value: str, message: str, repair: RepairHint
 ) -> NoReturn:
@@ -154,19 +186,25 @@ def _raise_resource_not_found(
     `error.data.uri` (SEP-2164) is added by `_ResourceMissUri`, the one place
     that sees the exact URI the client requested.
     """
-    envelope = stamp_envelope(
+    _raise_resource_error(
         CwmsToolsError.of(
             ErrorCode.NOT_FOUND,
             message,
             field=field,
             value=offending_value,
             repair=repair,
-        ).envelope
+        ),
+        rpc_code=_RESOURCE_NOT_FOUND,
     )
+
+
+def _raise_resource_error(err: CwmsToolsError, *, rpc_code: int) -> NoReturn:
+    """Raise `err` as a JSON-RPC error whose `data` is its stamped envelope (renamed)."""
+    envelope = stamp_envelope(err.envelope)
     data = envelope.model_dump(mode="json")
     data["machine_code"] = data.pop("code")
     data["human_message"] = data.pop("message")
-    raise McpError(code=_RESOURCE_NOT_FOUND, message=message, data=data)
+    raise McpError(code=rpc_code, message=envelope.message, data=data)
 
 
 class _ResourceMissUri(Middleware):
@@ -204,6 +242,7 @@ def build_server() -> FastMCP:
         version=PKG_VERSION,
         middleware=[_ResourceMissUri()],
     )
+    _disable_subscriptions_listen(mcp)
 
     # ----------------------------------------------------------------------
     # Resources
@@ -235,7 +274,11 @@ def build_server() -> FastMCP:
         to a documented fallback slice with `partial: true` when upstream is
         unreachable on a cold start.
         """
-        return await run_sync(offices_payload)
+        try:
+            with deadline.scope():
+                return await run_sync(offices_payload)
+        except CwmsToolsError as err:
+            _raise_resource_error(err, rpc_code=_RESOURCE_INTERNAL_ERROR)
 
     @mcp.resource(
         "cwms://overview",
@@ -439,7 +482,11 @@ def build_server() -> FastMCP:
         as `cwms://offices`, including NW rollup guidance (query NWDM/NWDP,
         not the NWO/NWK/NWS/NWP/NWW stubs).
         """
-        payload = await run_sync(offices_payload)
+        try:
+            with deadline.scope():
+                payload = await run_sync(offices_payload)
+        except CwmsToolsError as err:
+            return error_ref(err)
         return OfficesResponse.model_validate(payload)
 
     # ----------------------------------------------------------------------
