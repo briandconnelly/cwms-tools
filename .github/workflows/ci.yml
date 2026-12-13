@@ -62,7 +62,7 @@ jobs:
         continue-on-error: true  # remove once ty is stable on all matrix entries
 
       - name: Test (pytest + coverage)
-        run: uv run pytest --cov=cwms_tools --cov-report=xml --cov-report=term
+        run: uv run pytest -n 4 --cov=cwms_tools --cov-report=xml --cov-report=term
 
       - name: Upload coverage artifact
         if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
