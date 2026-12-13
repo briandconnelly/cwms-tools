@@ -871,3 +871,133 @@ def test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_qu
     err = (result.structured_content or {}).get("result", {})["error"]
     assert (err["code"], err["temporary"]) == ("upstream_error", True)
     assert err["retry_after_ms"] == deadline.TIMEOUT_RETRY_AFTER_MS
+
+
+# --------------------------------------------------------------------------
+# Review round 3: watchdog/pool race, proxies, zero-padded Retry-After, resource errors
+# --------------------------------------------------------------------------
+
+
+def test_a_disarmed_watchdog_never_touches_a_socket_later(monkeypatch) -> None:
+    """A late `_fire` after disarm must not shut down a socket the pool may have reused."""
+    a, b = socket.socketpair()
+    try:
+        wd = transport._Watchdog(None)
+        wd.register(a)
+        wd.disarm()
+        wd._fire()  # the timer thread losing the race
+        assert wd.fired is False
+        a.sendall(b"x")  # still usable
+        assert b.recv(1) == b"x"
+    finally:
+        a.close()
+        b.close()
+
+
+def test_disarm_waits_for_an_in_flight_fire() -> None:
+    a, b = socket.socketpair()
+    in_kill, proceed = threading.Event(), threading.Event()
+    wd = transport._Watchdog(None)
+    wd.register(a)
+
+    def slow_kill(sock: socket.socket) -> None:
+        in_kill.set()
+        proceed.wait(5)
+        sock.shutdown(socket.SHUT_RDWR)
+
+    wd._kill = slow_kill  # ty: ignore[invalid-assignment]
+    firing = threading.Thread(target=wd._fire)
+    firing.start()
+    assert in_kill.wait(5)
+    disarmed = threading.Event()
+    threading.Thread(target=lambda: (wd.disarm(), disarmed.set())).start()
+    assert not disarmed.wait(0.2)  # blocked behind the in-flight fire
+    proceed.set()
+    assert disarmed.wait(5)
+    firing.join(5)
+    a.close()
+    b.close()
+
+
+def test_a_connection_released_to_the_pool_is_detached_from_the_watchdog() -> None:
+    a, b = socket.socketpair()
+    wd = transport._Watchdog(None)
+    wd.register(a)
+
+    class _Conn:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    pooled: list[object] = []
+    base = type("Base", (), {"_put_conn": lambda self, conn: pooled.append(conn)})
+    pool = type("P", (transport._WatchedPoolMixin, base), {})()
+    transport._local.watchdog = wd
+    try:
+        conn = _Conn()
+        pool._put_conn(conn)
+        assert wd.sock is None and pooled == [conn] and conn.closed is False
+        wd.fired = True  # a fired watchdog's connection must not be pooled live
+        conn2 = _Conn()
+        pool._put_conn(conn2)
+        assert conn2.closed is True
+    finally:
+        transport._local.watchdog = None
+        a.close()
+        b.close()
+
+
+def test_proxy_managers_use_the_watched_connections() -> None:
+    adapter = transport.BoundedAdapter()
+    manager = adapter.proxy_manager_for("http://127.0.0.1:9")
+    assert manager.pool_classes_by_scheme == transport._POOL_CLASSES
+
+
+def test_a_trickled_status_line_through_a_proxy_is_cut_at_the_deadline(
+    scripted, monkeypatch
+) -> None:
+    proxy = _serve(scripted, _trickle_status_line)  # the stub proxy answers any GET
+    _timeouts(monkeypatch, connect="0.5", read="5", total="0.6")
+    sess = _session(proxy.port)
+    started = time.monotonic()
+    with deadline.scope(), pytest.raises(requests.Timeout):
+        sess.get(
+            "http://upstream.invalid/x",
+            proxies={"http": f"http://127.0.0.1:{proxy.port}"},
+        )
+    assert time.monotonic() - started < 0.9
+
+
+def test_zero_padded_retry_after_is_not_treated_as_huge() -> None:
+    from cwms_tools.core.errors import retry_after_ms_from_response
+
+    class _R:
+        headers = {"Retry-After": "0000000001"}  # noqa: RUF012
+
+    assert retry_after_ms_from_response(_R()) == 1000
+
+
+def test_offices_resource_reports_a_deadline_as_a_structured_jsonrpc_error(
+    one_worker, monkeypatch
+) -> None:
+    from fastmcp.exceptions import McpError
+
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
+
+    async def read() -> None:
+        await build_server().read_resource("cwms://offices")
+
+    started = time.monotonic()
+    with pytest.raises(Exception) as exc:  # noqa: PT011
+        asyncio.run(read())
+    assert time.monotonic() - started < 1.5
+    err = exc.value
+    while err is not None and not isinstance(err, McpError):
+        err = err.__cause__ or err.__context__
+    assert isinstance(err, McpError), repr(exc.value)
+    data = err.error.data
+    assert data["machine_code"] == "upstream_error"
+    assert data["temporary"] is True
+    assert data["retry_after_ms"] == deadline.TIMEOUT_RETRY_AFTER_MS
+    assert "human_message" in data

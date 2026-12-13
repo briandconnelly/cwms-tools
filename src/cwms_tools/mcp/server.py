@@ -136,6 +136,7 @@ def _overview_source() -> SourceMeta:
 # JSON-RPC error code for "resource not found": INVALID_PARAMS per SEP-2164,
 # matching FastMCP 4's own `resources/read` miss (was -32002 before MCP SDK v2).
 _RESOURCE_NOT_FOUND = -32602
+_RESOURCE_INTERNAL_ERROR = -32603
 
 
 def _raise_resource_not_found(
@@ -154,19 +155,25 @@ def _raise_resource_not_found(
     `error.data.uri` (SEP-2164) is added by `_ResourceMissUri`, the one place
     that sees the exact URI the client requested.
     """
-    envelope = stamp_envelope(
+    _raise_resource_error(
         CwmsToolsError.of(
             ErrorCode.NOT_FOUND,
             message,
             field=field,
             value=offending_value,
             repair=repair,
-        ).envelope
+        ),
+        rpc_code=_RESOURCE_NOT_FOUND,
     )
+
+
+def _raise_resource_error(err: CwmsToolsError, *, rpc_code: int) -> NoReturn:
+    """Raise `err` as a JSON-RPC error whose `data` is its stamped envelope (renamed)."""
+    envelope = stamp_envelope(err.envelope)
     data = envelope.model_dump(mode="json")
     data["machine_code"] = data.pop("code")
     data["human_message"] = data.pop("message")
-    raise McpError(code=_RESOURCE_NOT_FOUND, message=message, data=data)
+    raise McpError(code=rpc_code, message=envelope.message, data=data)
 
 
 class _ResourceMissUri(Middleware):
@@ -235,8 +242,11 @@ def build_server() -> FastMCP:
         to a documented fallback slice with `partial: true` when upstream is
         unreachable on a cold start.
         """
-        with deadline.scope():
-            return await run_sync(offices_payload)
+        try:
+            with deadline.scope():
+                return await run_sync(offices_payload)
+        except CwmsToolsError as err:
+            _raise_resource_error(err, rpc_code=_RESOURCE_INTERNAL_ERROR)
 
     @mcp.resource(
         "cwms://overview",

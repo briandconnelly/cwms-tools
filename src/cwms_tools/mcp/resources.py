@@ -126,11 +126,10 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     # `invalid_field` (#163).
     "cwms_publishers_for_parameter": ["ghost_office", "invalid_field"],
     "cwms_get_overview_section": ["not_found", "usage_error"],
-    # offices_payload() never raises: core.offices.list_offices() catches both
-    # upstream fetch failure and cache init/read/write failure, degrading to
-    # the documented fallback slice with partial: true instead. So this tool
-    # has no live error path today.
-    "cwms_list_offices": [],
+    # offices_payload() degrades upstream fetch / cache failures to the documented
+    # fallback slice with partial: true; the only error path is the per-call
+    # deadline (executor queue past its budget, #220), reported as upstream_error.
+    "cwms_list_offices": ["upstream_error"],
 }
 
 #: Per-tool latency class (local | cached | network | slow). `slow` flags paths
@@ -165,7 +164,7 @@ TOOL_LATENCY: dict[str, str] = {
 #: `chunk_not_found` -> `not_found` unification) is a fingerprint-bumping change.
 RESOURCE_INVENTORY: list[dict[str, Any]] = [
     {"uri": "cwms://capabilities", "mime_type": "application/json", "error_codes": []},
-    {"uri": "cwms://offices", "mime_type": "application/json", "error_codes": []},
+    {"uri": "cwms://offices", "mime_type": "application/json", "error_codes": ["upstream_error"]},
     {"uri": "cwms://overview", "mime_type": "application/json", "error_codes": []},
     {
         "uri": "cwms://overview/{section_id}{?detail}",

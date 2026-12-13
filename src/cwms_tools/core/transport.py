@@ -65,11 +65,19 @@ _local = threading.local()  # the current attempt's watchdog, for the connection
 
 
 class _Watchdog:
-    """Shuts the attempt's socket(s) down when the per-call deadline passes."""
+    """Shuts the attempt's socket(s) down when the per-call deadline passes.
+
+    Disarming is synchronized with firing: `_fire` kills sockets while holding the
+    lock, and `disarm` takes the same lock, so once `disarm` returns the watchdog can
+    no longer touch a socket (which a keep-alive pool may by then have handed to
+    another call). `release()` does the same for sockets handed back to the pool
+    before the attempt ends.
+    """
 
     def __init__(self, left: float | None) -> None:
         self._lock = threading.Lock()
         self._socks: list[socket.socket] = []
+        self._armed = True
         self.fired = False
         self._timer: threading.Timer | None = None
         if left is not None:
@@ -84,26 +92,36 @@ class _Watchdog:
 
     def _fire(self) -> None:
         with self._lock:
+            if not self._armed:
+                return
             self.fired = True
-            socks = list(self._socks)
-        for sock in socks:
-            self._kill(sock)
+            for sock in self._socks:
+                self._kill(sock)
 
     def register(self, sock: socket.socket) -> None:
         with self._lock:
+            if not self._armed:
+                return
             self._socks.append(sock)
-            late = self.fired
-        if late:
-            self._kill(sock)
+            if self.fired:
+                self._kill(sock)
+
+    def release(self) -> None:
+        """Forget the sockets: the connection is going back to the pool."""
+        with self._lock:
+            self._socks.clear()
 
     @property
     def sock(self) -> socket.socket | None:
         with self._lock:
             return self._socks[-1] if self._socks else None
 
-    def cancel(self) -> None:
+    def disarm(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
+        with self._lock:  # waits for an in-flight `_fire`
+            self._armed = False
+            self._socks.clear()
 
 
 class _WatchedMixin:
@@ -130,12 +148,30 @@ class _WatchedHTTPSConnection(_WatchedMixin, HTTPSConnection):
     pass
 
 
-class _WatchedHTTPPool(HTTPConnectionPool):
+class _WatchedPoolMixin:
+    def _put_conn(self, conn: Any) -> None:
+        """Detach the watchdog before a connection returns to the pool.
+
+        A watchdog that already fired has shut this connection's socket down, so it is
+        closed rather than pooled; otherwise the pool may reuse it for another call.
+        """
+        watchdog: _Watchdog | None = getattr(_local, "watchdog", None)
+        if watchdog is not None:
+            watchdog.release()
+            if watchdog.fired and conn is not None:
+                conn.close()
+        super()._put_conn(conn)  # ty: ignore[unresolved-attribute]
+
+
+class _WatchedHTTPPool(_WatchedPoolMixin, HTTPConnectionPool):
     ConnectionCls = _WatchedHTTPConnection
 
 
-class _WatchedHTTPSPool(HTTPSConnectionPool):
+class _WatchedHTTPSPool(_WatchedPoolMixin, HTTPSConnectionPool):
     ConnectionCls = _WatchedHTTPSConnection
+
+
+_POOL_CLASSES = {"http": _WatchedHTTPPool, "https": _WatchedHTTPSPool}
 
 
 class BoundedAdapter(HTTPAdapter):
@@ -147,10 +183,13 @@ class BoundedAdapter(HTTPAdapter):
 
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         super().init_poolmanager(*args, **kwargs)
-        self.poolmanager.pool_classes_by_scheme = {  # ty: ignore[invalid-assignment]
-            "http": _WatchedHTTPPool,
-            "https": _WatchedHTTPSPool,
-        }
+        self.poolmanager.pool_classes_by_scheme = _POOL_CLASSES  # ty: ignore[invalid-assignment]
+
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        """Proxy traffic uses its own managers: give them the watched connections too."""
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        manager.pool_classes_by_scheme = _POOL_CLASSES
+        return manager
 
     @staticmethod
     def _base_timeouts(timeout: Any) -> tuple[float, float]:
@@ -232,7 +271,7 @@ class BoundedAdapter(HTTPAdapter):
                 attempt += 1
                 continue
             finally:
-                watchdog.cancel()
+                watchdog.disarm()
                 _local.watchdog = None
             if response.status_code in RETRY_STATUSES:
                 pause = self._pause(attempt, response)

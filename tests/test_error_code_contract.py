@@ -217,8 +217,16 @@ PROVOCATIONS[("cwms_publishers_for_parameter", "invalid_field")] = (
 ARMED[("cwms_publishers_for_parameter", "invalid_field")] = _arm_directory
 
 
+#: Advertised codes that upstream mocks cannot provoke: `cwms_list_offices` degrades to a
+#: fallback slice on any fetch failure, so only the per-call deadline (an executor queue
+#: past its budget) produces `upstream_error`. Covered in tests/test_upstream_deadline.py by
+#: `test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_queue`.
+DEADLINE_ONLY: set[tuple[str, str]] = {("cwms_list_offices", "upstream_error")}
+
+
 def test_every_advertised_code_has_a_provocation() -> None:
     advertised = {(tool, code) for tool, codes in TOOL_ERROR_CODES.items() for code in codes}
+    advertised -= DEADLINE_ONLY
     assert advertised == set(PROVOCATIONS), (
         "TOOL_ERROR_CODES and the provocation table drifted. Advertised-but-unprovable "
         f"codes: {sorted(advertised - set(PROVOCATIONS))}; provoked-but-unadvertised: "

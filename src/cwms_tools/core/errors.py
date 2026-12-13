@@ -219,7 +219,8 @@ def retry_after_ms_from_response(response: Any) -> int | None:
     if raw.isascii() and raw.isdigit():
         # Cap before converting: an absurd value must not overflow a later float
         # division, or hit Python's int-string length limit.
-        seconds = _MAX_RETRY_AFTER_S if len(raw) > 9 else min(int(raw), _MAX_RETRY_AFTER_S)
+        digits = raw.lstrip("0") or "0"  # zero-padded values ("0000000001") are small
+        seconds = _MAX_RETRY_AFTER_S if len(digits) > 9 else min(int(digits), _MAX_RETRY_AFTER_S)
         return seconds * 1000
     try:
         when = parsedate_to_datetime(raw)
