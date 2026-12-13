@@ -6,8 +6,8 @@ module records which assumptions held and which need a fallback. Findings are
 folded into the capability fingerprint via canonical_fingerprint's
 runtime_baseline input so changes are observable.
 
-Verified against fastmcp == 4.0.11 (MCP SDK v2) on 2026-10-11; originally
-spiked against 3.4.2 on 2026-06-10.
+Verified against fastmcp == 4.2.9 (MCP SDK 2.3.0) on 2026-12-13; previously
+4.0.11 on 2026-10-11; originally spiked against 3.4.2 on 2026-06-10.
 """
 
 from __future__ import annotations
@@ -26,6 +26,18 @@ VERIFIED: Final[dict[str, str]] = {
         "accepted, so the plan's `?detail=summary|full` toggle is native — no need for "
         "per-detail URI fallback."
     ),
+    "protocol_eras": (
+        "One server serves both MCP protocol eras, negotiated per connection: "
+        "the sessionless 2026-07-28 revision (server/discover) and the "
+        "2025-11-25 initialize handshake. Both were verified end to end; older "
+        "handshake revisions the SDK accepts were not separately tested."
+    ),
+    "subscriptions_listen_disabled": (
+        "build_server() turns off settings.enable_subscriptions_listen for its "
+        "own construction, so 2026-07-28 connections advertise no "
+        "listChanged/subscribe and subscriptions/listen answers -32601: the "
+        "catalog is static, as it was before FastMCP 4.2.5 served listen."
+    ),
     "transport_stdio": "transport='stdio' is supported.",
     "transport_streamable_http": "transport='streamable-http' is supported.",
     "tool_error_iserror": (
@@ -43,7 +55,7 @@ VERIFIED: Final[dict[str, str]] = {
 FALLBACKS: Final[dict[str, str]] = {}
 
 #: Pinned version against which VERIFIED/FALLBACKS were measured.
-VERIFIED_AGAINST: Final[str] = "4.0.11"
+VERIFIED_AGAINST: Final[str] = "4.2.9"
 
 
 def installed_fastmcp_version() -> str:

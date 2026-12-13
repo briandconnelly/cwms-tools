@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
+import fastmcp
 from fastmcp import FastMCP
 from fastmcp.exceptions import McpError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
@@ -205,12 +206,24 @@ def build_server() -> FastMCP:
     Returns a new server every call so tests can stand up isolated instances
     without leaking registration state across tests.
     """
-    mcp = FastMCP(
-        name=SERVER_NAME,
-        instructions=INSTRUCTIONS,
-        version=PKG_VERSION,
-        middleware=[_ResourceMissUri()],
-    )
+    # The catalog is static (tools/resources never change at runtime), so the
+    # server does not serve `subscriptions/listen` on 2026-07-28 connections
+    # and advertises no modern-era `listChanged`/`subscribe` (FastMCP >= 4.2.5
+    # enables both by default). FastMCP reads the process-global setting once,
+    # while constructing the low-level server, so it is flipped only for this
+    # construction and restored afterwards, leaving other servers in the
+    # process untouched. Not safe against a concurrent build in another thread.
+    previous_listen = fastmcp.settings.enable_subscriptions_listen
+    fastmcp.settings.enable_subscriptions_listen = False
+    try:
+        mcp = FastMCP(
+            name=SERVER_NAME,
+            instructions=INSTRUCTIONS,
+            version=PKG_VERSION,
+            middleware=[_ResourceMissUri()],
+        )
+    finally:
+        fastmcp.settings.enable_subscriptions_listen = previous_listen
 
     # ----------------------------------------------------------------------
     # Resources
