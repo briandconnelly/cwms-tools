@@ -377,7 +377,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         west: Annotated[float | None, "Bounding box west longitude, decimal degrees."] = None,
         north: Annotated[float | None, "Bounding box north latitude, decimal degrees."] = None,
         east: Annotated[float | None, "Bounding box east longitude, decimal degrees."] = None,
-        state: Annotated[str | None, "Two-letter US state code (e.g. MT, OK)."] = None,
+        state: Annotated[
+            str | None,
+            "Two-letter US state code (e.g. MT, OK), case-insensitive; an unknown code "
+            "is `invalid_field`. Row filter combined with `office`.",
+        ] = None,
         kind: Annotated[
             str | None,
             "CDA location kind, e.g. PROJECT, LOCK, SITE, STREAM (case-insensitive). "

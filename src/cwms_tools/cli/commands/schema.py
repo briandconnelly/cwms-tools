@@ -305,7 +305,14 @@ def _commands() -> list[dict[str, Any]]:
                 _opt("--west", "number"),
                 _opt("--north", "number"),
                 _opt("--east", "number"),
-                _opt("--state", "string", help="Two-letter US state code."),
+                _opt(
+                    "--state",
+                    "string",
+                    help=(
+                        "Two-letter US state code, case-insensitive; an unknown code is "
+                        "invalid_field. Row filter combined with --office."
+                    ),
+                ),
                 _opt(
                     "--kind",
                     "string",

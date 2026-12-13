@@ -601,6 +601,36 @@ def test_search_places_state_parity_real_producer(detail: str, configured, monke
     assert "state" not in cli_data["repair_hint"]["arguments"]
 
 
+def test_browse_region_state_normalized_echo_parity_real_producer(configured, monkeypatch) -> None:
+    """#229: a lowercase `state` is echoed upper-cased and filters identically on both."""
+    _stub_catalog(monkeypatch)
+    cli_data = _cli_data(BROWSE_REGION, ["region", "browse", "--office", "SWT", "--state", "ok"])
+    mcp_data = _mcp_data("cwms_browse_region", {"office": "SWT", "state": "ok"})
+    assert cli_data == mcp_data
+    assert cli_data["state"] == "OK" and cli_data["total_count"] == 3
+
+
+def test_browse_region_invalid_state_parity_zero_upstream(configured, monkeypatch) -> None:
+    """#229: an unknown state is `invalid_field` on both surfaces, before any upstream call."""
+
+    def boom(*a, **k):
+        raise AssertionError("upstream called")
+
+    monkeypatch.setattr(places.catalog, "enrich_locations", boom)
+    monkeypatch.setattr(places.offices, "require_known_office", boom)
+    result = runner.invoke(app, ["region", "browse", "--office", "SWT", "--state", "ZZ"])
+    assert result.exit_code == 2
+    cli_err = json.loads(result.stderr)["error"]
+    server = build_server()
+    structured = asyncio.run(
+        server.call_tool("cwms_browse_region", arguments={"office": "SWT", "state": "ZZ"})
+    ).structured_content
+    mcp_err = _branch(structured)["error"]
+    assert cli_err["code"] == mcp_err["code"] == "invalid_field"
+    assert cli_err["details"]["field"] == mcp_err["details"]["field"] == "state"
+    assert cli_err["details"]["value"] == mcp_err["details"]["value"] == "ZZ"
+
+
 @pytest.mark.parametrize("detail", ["summary", "full"])
 def test_search_places_terminal_scope_note_parity_real_producer(
     detail: str, configured, monkeypatch

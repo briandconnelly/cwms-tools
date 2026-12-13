@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `cwms_browse_region` / `region browse` now validate `state` before any upstream call:
+  an unknown code is `invalid_field` (as in search), and a lowercase code is normalized
+  once and used for the filter, the cursor request hash, and the `state` echo (#229).
+- Browse cursors now pin the ordered row identities (as search cursors do), so a
+  result that reorders at the same row count between pages is rejected with
+  `invalid_cursor` instead of silently skipping or repeating rows (#229).
+
 ### Changed
 
+- **Behaviour change:** browse cursors minted before this release (no `order`) are now
+  rejected with `invalid_cursor`; restart the browse without `cursor`. Search cursors
+  are unaffected (no cursor-version bump).
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
   on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
 - Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
