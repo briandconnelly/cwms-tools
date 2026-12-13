@@ -648,3 +648,77 @@ def test_malformed_levels_listing_degrades_on_cli_and_mcp(configured, body) -> N
         assert data["level_lookup_status"] == "lookup_failed"
         assert data["status_class"] == "unknown"
         assert data["level_lookup_temporary"] is True
+
+
+def _canned_value(office: str, name: str, parameter: str) -> dict:
+    return {
+        "ts_id": f"{name}.{parameter}.Inst.1Hour.0.Best",
+        "office_id": office,
+        "location": name,
+        "parameter": parameter,
+        "value": 1.0,
+        "unit": "ft",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "status_class": "unknown",
+        "thresholds_active": [],
+        "level_lookup_status": "computed",
+        "source": {"fingerprint": "test"},
+    }
+
+
+def _counting_producer(monkeypatch) -> list[tuple]:
+    """Stub `values.get_value`, recording each call (#228)."""
+    from cwms_tools.core import values
+
+    calls: list[tuple] = []
+
+    def stub(office, name, parameter, **kwargs):
+        calls.append((office, name, parameter))
+        return _canned_value(office, name, parameter)
+
+    monkeypatch.setattr(values, "get_value", stub)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        ["A/B/C", "D/E/F", "bad-id"],
+        ["bad-id", "A/B/C", "D/E/F"],
+        ["A/B/C", "bad-id", "D/E/F"],
+        ["A/B/C", "D//F"],
+    ],
+)
+def test_value_get_malformed_id_anywhere_makes_no_producer_calls(monkeypatch, ids) -> None:
+    """#228: a malformed id is detected before any producer call, whatever its position."""
+    calls = _counting_producer(monkeypatch)
+    result = runner.invoke(app, ["value", "get", *ids])
+    assert calls == []
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    err = json.loads(result.stderr)["error"]
+    assert err["code"] == "usage_error"
+    assert err["details"]["field"] == "id"
+    assert err["details"]["value"] in {"bad-id", "D//F"}
+
+
+def test_value_get_valid_batch_keeps_order_and_inline_failures(monkeypatch) -> None:
+    from cwms_tools.core import values
+    from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+
+    calls: list[str] = []
+
+    def stub(office, name, parameter, **kwargs):
+        calls.append(office)
+        if office == "ZZZ":
+            raise CwmsToolsError.of(ErrorCode.NOT_FOUND, "no", field="name", value=name)
+        return _canned_value(office, name, parameter)
+
+    monkeypatch.setattr(values, "get_value", stub)
+    result = runner.invoke(app, ["value", "get", "A/B/C", "ZZZ/E/F", "G/H/I"])
+    assert calls == ["A", "ZZZ", "G"]
+    payload = json.loads(result.stdout)
+    assert [r["id"] for r in payload["results"]] == ["A/B/C", "ZZZ/E/F", "G/H/I"]
+    assert [r["ok"] for r in payload["results"]] == [True, False, True]
+    assert payload["summary"] == {"requested": 3, "ok": 2, "failed": 1}
+    assert result.exit_code == 3

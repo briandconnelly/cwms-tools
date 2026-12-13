@@ -132,10 +132,12 @@ def get(
     ok_count = 0
     failed_count = 0
     last_exit_code = 0
-    for spec in id_specs:
-        # A malformed id is a whole-command usage error: `_parse_id` emits the
-        # envelope to stderr and exits before any aggregate is written.
-        office, name, parameter = _parse_id(spec)
+    # A malformed id is a whole-command usage error: `_parse_id` emits the
+    # envelope to stderr and exits before any aggregate is written. Parse every
+    # id (syntax only) before the first producer call so a bad id anywhere
+    # costs zero network calls (#228).
+    parsed = [(spec, *_parse_id(spec)) for spec in id_specs]
+    for spec, office, name, parameter in parsed:
         try:
             # Each batch item gets its own per-call budget (#220).
             window = timeutil.window_from_hours(window_hours)

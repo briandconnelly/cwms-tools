@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `cwms-tools value get` now checks the shape of every id before fetching any of them, so a
+  malformed id anywhere in the list exits 2 with the usage error and no upstream calls.
+  Previously the ids before it were fetched and their results discarded.
+
 ### Changed
 
 - Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
