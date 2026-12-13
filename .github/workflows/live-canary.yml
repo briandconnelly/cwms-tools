@@ -1,0 +1,74 @@
+name: Live CDA canary
+
+# Scheduled smoke test against the public CWMS Data API (#233). It catches
+# upstream drift (response shapes, the 512/513-byte catalog `like` limit) that
+# mocked tests cannot. It is deliberately NOT part of ci.yml: it never gates a
+# PR and never feeds the `CI success` aggregate, because a flaky upstream must
+# not block merges.
+#
+# Failure handling (scripts/canary_report.sh): a failed run opens ONE tracking
+# issue, identified by exact title + GitHub Actions bot author + hidden marker
+# (a contributor cannot spoof it). Comments are posted only on transitions:
+# failing -> recovered (once) and recovered -> failing again. Closing the issue
+# is left to the maintainer. The issue only links the run; upstream response
+# bodies stay in the run log.
+
+on:
+  schedule:
+    # Mondays 07:17 UTC: weekly, off the top of the hour.
+    - cron: '17 7 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+# Least privilege by default; the report job grants issues: write explicitly.
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    name: Live integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv and Python 3.14
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: "uv.lock"
+          python-version: "3.14"
+
+      - name: Sync dependencies
+        run: uv sync --all-extras --no-build-package cryptography
+
+      - name: Live-CDA integration tests
+        run: uv run pytest --run-integration -m integration -p no:cacheprovider --no-cov
+
+  report:
+    name: Report result
+    needs: canary
+    # Run after success or failure (a timeout counts as failure), not on cancel.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CANARY_RESULT: ${{ needs.canary.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      ISSUE_TITLE: Live CDA canary failing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/canary_report.sh
+          persist-credentials: false
+
+      - name: Open or update the tracking issue
+        run: bash scripts/canary_report.sh
