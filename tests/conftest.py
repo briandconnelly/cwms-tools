@@ -115,3 +115,11 @@ def _offline_office_directory(request: pytest.FixtureRequest, monkeypatch: pytes
 def validating_directory() -> None:
     """Marker fixture: run this test with real office-code validation."""
     return None
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mocked 5xx/429 responses must not make the retry policy really sleep (#220)."""
+    from cwms_tools.core import transport
+
+    monkeypatch.setattr(transport, "_sleep", lambda _s: None)

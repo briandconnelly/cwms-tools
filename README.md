@@ -200,6 +200,9 @@ Resources:
 | `CWMS_TOOLS_API_ROOT` | Override the CWMS Data API root. |
 | `CWMS_TOOLS_CACHE_DIR` | Override the disk cache location. |
 | `CWMS_TOOLS_WORKERS` | Set bounded worker concurrency. |
+| `CWMS_TOOLS_CONNECT_TIMEOUT` | Per-attempt connect timeout in seconds (default 5). |
+| `CWMS_TOOLS_READ_TIMEOUT` | Per-attempt socket read timeout in seconds (default 30). |
+| `CWMS_TOOLS_DEADLINE` | Overall time budget per tool call in seconds, retries included (default 60). |
 | `CWMS_TOOLS_REPO_URL` | Override the repository URL advertised in the user agent. |
 | `CWMS_TOOLS_USER_AGENT_EXTRA` | Append extra text to the user agent. |
 | `CWMS_TOOLS_OPERATOR_EMAIL` | Send a contact email via the `From` header. |

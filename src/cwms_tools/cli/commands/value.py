@@ -17,7 +17,7 @@ from cwms_tools.cli.render import (
     localize_repair,
     rewrite_error_field,
 )
-from cwms_tools.core import shaping, values
+from cwms_tools.core import deadline, shaping, values
 from cwms_tools.core._compact import surface_payload
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
 from cwms_tools.core.models import (
@@ -133,14 +133,16 @@ def get(
         # envelope to stderr and exits before any aggregate is written.
         office, name, parameter = _parse_id(spec)
         try:
-            payload = values.get_value(
-                office,
-                name,
-                parameter,
-                window=timedelta(hours=window_hours),
-                unit=unit.value,
-                classify_against_levels=with_status,
-            )
+            # Each batch item gets its own per-call budget (#220).
+            with deadline.scope():
+                payload = values.get_value(
+                    office,
+                    name,
+                    parameter,
+                    window=timedelta(hours=window_hours),
+                    unit=unit.value,
+                    classify_against_levels=with_status,
+                )
             payload = surface_payload(
                 ValueWithContextResponse, shaping.shape_value_detail(payload, detail)
             )

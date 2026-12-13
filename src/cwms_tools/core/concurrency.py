@@ -14,12 +14,15 @@ ceiling and producing the oversubscription pattern described in the plan.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import math
 import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import TYPE_CHECKING, TypeVar
+
+from cwms_tools.core import deadline
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,12 +84,36 @@ def get_executor() -> ThreadPoolExecutor:
         return executor
 
 
+def _in_context(ctx: contextvars.Context, call: Callable[[], T]) -> T:
+    """Run `call` in the caller's copied context (carries the per-call deadline, #220).
+
+    Executors don't propagate `contextvars`, and a task can sit in the queue past its
+    budget, so check the deadline before starting.
+    """
+
+    def checked() -> T:
+        deadline.check()
+        return call()
+
+    return ctx.run(checked)
+
+
+def _context_runner(call: Callable[[], T]) -> Callable[[], T]:
+    ctx = contextvars.copy_context()
+
+    def run() -> T:
+        return _in_context(ctx, call)
+
+    return run
+
+
 def submit(fn: Callable[..., T], /, *args: object, **kwargs: object) -> Future[T]:
     """Submit a sync callable to the bounded executor; returns a `concurrent.futures.Future`.
 
     Use from sync (CLI) callers that want concurrent fan-out without async overhead.
     """
-    return get_executor().submit(fn, *args, **kwargs)
+    call = partial(fn, *args, **kwargs)
+    return get_executor().submit(_context_runner(call))
 
 
 async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> T:
@@ -98,10 +125,8 @@ async def run_sync(fn: Callable[..., T], /, *args: object, **kwargs: object) -> 
     Use from `async def` MCP tool handlers — never `asyncio.to_thread`.
     """
     loop = asyncio.get_running_loop()
-    if kwargs:
-        bound = partial(fn, *args, **kwargs)
-        return await loop.run_in_executor(get_executor(), bound)
-    return await loop.run_in_executor(get_executor(), fn, *args)
+    call = partial(fn, *args, **kwargs)
+    return await loop.run_in_executor(get_executor(), _in_context, contextvars.copy_context(), call)
 
 
 def _reset_for_tests() -> None:

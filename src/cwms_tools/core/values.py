@@ -7,6 +7,7 @@ resolves in one tool call rather than four.
 
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
 from datetime import UTC, datetime, timedelta
@@ -654,8 +655,11 @@ def _resolve_thresholds_with_timeout(
         finally:
             done.set()
 
+    # Carry the caller's per-call deadline into the daemon thread (#220); bounding
+    # the number of such threads is tracked separately (#238).
     thread = threading.Thread(
-        target=_target,
+        target=contextvars.copy_context().run,
+        args=(_target,),
         name=f"cwms-tools-thresholds-{office}/{location}/{parameter}",
         daemon=True,
     )

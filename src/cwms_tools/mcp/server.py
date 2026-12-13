@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 from cwms_tools import ISSUES_URL
 from cwms_tools import __version__ as PKG_VERSION
-from cwms_tools.core import overview
+from cwms_tools.core import deadline, overview
 from cwms_tools.core._compact import CompactDumpMixin
 from cwms_tools.core.concurrency import run_sync
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
@@ -235,7 +235,8 @@ def build_server() -> FastMCP:
         to a documented fallback slice with `partial: true` when upstream is
         unreachable on a cold start.
         """
-        return await run_sync(offices_payload)
+        with deadline.scope():
+            return await run_sync(offices_payload)
 
     @mcp.resource(
         "cwms://overview",
@@ -439,7 +440,8 @@ def build_server() -> FastMCP:
         as `cwms://offices`, including NW rollup guidance (query NWDM/NWDP,
         not the NWO/NWK/NWS/NWP/NWW stubs).
         """
-        payload = await run_sync(offices_payload)
+        with deadline.scope():
+            payload = await run_sync(offices_payload)
         return OfficesResponse.model_validate(payload)
 
     # ----------------------------------------------------------------------

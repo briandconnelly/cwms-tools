@@ -236,7 +236,7 @@ def upstream_error_from_status(
     - 404 → NOT_FOUND (not temporary)
     - 429 → RATE_LIMITED (temporary; carries `retry_after_ms` when known)
     - other 4xx → UPSTREAM_ERROR (not temporary)
-    - 5xx and unknown → UPSTREAM_ERROR (temporary)
+    - 5xx and unknown → UPSTREAM_ERROR (temporary; carries `retry_after_ms` when known)
 
     Callers that already have an upstream exception (e.g. `cwms.api.ApiError`)
     pull `exc.response.status_code` off it and pass it in, plus
@@ -274,6 +274,7 @@ def upstream_error_from_status(
         message,
         endpoints_called=[endpoint],
         temporary=True,
+        retry_after_ms=retry_after_ms,
     )
 
 
