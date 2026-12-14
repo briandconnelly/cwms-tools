@@ -310,7 +310,7 @@ CWMS represents levels in three layers:
 | Virtual (`VirtualLocationLevel`) | `constituents`, `constituentConnections` | Computed from multiple inputs |
 
 **Endpoints:**
-- `GET /levels` — search by `level-id-mask`, `office`, `unit`, `datum`, `begin`, `end`
+- `GET /levels` — search by `level-id-mask`, `office`, `unit`, `datum`, `begin`, `end`. Paged: 100 rows by default, with `total` and an opaque `next-page` cursor (passed back as `page`); follow every page before classifying against the result (see §8)
 - `GET /levels/{level_id}?office=...&effective-date=...&unit=...` — fetch one
 - `GET /levels/{level_id}/timeseries?office=...&interval=...&begin=...&end=...` — **converts any level variety into a uniform timeseries representation.** This is the keystone endpoint for value-with-context queries; it eliminates client-side branching on variety.
 - `GET /specified-levels?specified-level-mask=...&office=...` — list vocabulary
@@ -673,6 +673,7 @@ if you don't know about it.
 | Lock endpoints: sporadic 500s and empty lists | Observed 2026-10-11: `get_locks` populated for SWT (WEBB, CHOU) and LRN (BARKLEY), but `get_lock(BARKLEY-Lock, LRN)` → 500, `get_locks(MVR, IL02)` → 500, and `get_locks(NWDP, BON)` / `(NWDP, IHR)` → `[]`, although BON's own Location public name is "Bonneville Lock and Dam". An empty list or a 500 does not mean the project has no lock. |
 | Water-supply modules need credentials | cwms-python 1.1.0 also added `water_users` / `water_contracts`; both returned 401 to an anonymous session on 2026-10-11, so reading them requires credentials (an `api_key` or token in `init_session`). |
 | Response parsing changed in 1.1.2 | From 1.1.2, invalid JSON in a 200 response raises `ApiError`, where earlier versions returned the text. From 1.1.2, an empty 200/204 body returns `{}`, where earlier versions returned the empty text. Neither change is in the release notes; both come from `cwms/api.py::_process_response` (upstream #312). On a list endpoint a real empty result still carries its collection key (e.g. `{"entries": []}`), so treat a bare `{}` as a failed read, not as "none". From 1.1.2, `get_multi_timeseries_df` raises `cwms.api.BatchError` collecting every failed series instead of silently dropping them. From 1.1.1, `get_timeseries` infers its multithreaded chunk size from the series interval. |
+| `/levels` pages at 100 rows | Probed 2026-12-13 (SWT, NWDM, NWDP, no auth). `GET /levels` returns at most `page-size` rows (default 100) under `levels`, plus `page`, `page-size`, `total` and, only when more remain, an opaque base64 `next-page` cursor to pass back as `page`. `SWT` mask `*` returned 100 of `total` 4014. Ordinary `<location>.<parameter>.*` masks were far under one page (FOSS.Elev.* 28, FOSS.* 43, FTPK.Elev.* 9, BON.Elev.* 6). An unparseable `page` value was accepted silently, so check `total` and repeated cursors rather than trusting a response. |
 | Catalog `like` limited to 512 bytes | `/catalog/TIMESERIES` answers a `like` pattern longer than 512 bytes (raw, before URL encoding) with `500 {"message":"Database Error"}`. Measured 2026-10-13 in SAM and SWT: 512 passes, 513 fails, with or without `include-extents`, whatever the number of alternatives. This matches Oracle's `REGEXP_LIKE` pattern limit. The 500 repeats on every retry, so split a long `^(a\|b\|...)\.` alternation into several requests. |
 | Match-everything regexes rejected | The catalog endpoint refuses `.`, `.*`, `.+`. Use a single common letter as a permissive probe. |
 | Cursors are session-bound | If the catalog snapshot shifts mid-pagination, the cursor returns `NOT_FOUND`. Re-issue the query without the cursor. |
@@ -727,7 +728,9 @@ virtual levels don't need client-side branching:
 2. Fetch current value of relevant parameter (`Elev` or `Stor`) over
    a small window around now.
 3. List location levels matching `parameter=<P>` and effective at now
-   — filter by `level-id-mask=<location>.<P>.*`.
+   — filter by `level-id-mask=<location>.<P>.*`. Follow `next-page` until
+   it is absent and check the row count against `total`; classifying a
+   truncated listing can miss the crossed level.
 4. For each level, fetch its value at now via
    `/levels/{level_id}/timeseries?begin=now&end=now&interval=1Hour`
    (normalizes all four varieties into a single shape).
@@ -823,7 +826,8 @@ thresholds + classification." The `/levels/{id}/timeseries` endpoint
 already does the heavy lifting of normalizing level varieties; what's
 missing is a tool that:
 
-1. Lists location levels matching the parameter at the location
+1. Lists location levels matching the parameter at the location, following
+   every page (an incomplete listing must fail the lookup, not classify)
 2. Converts each to a timeseries over the request window
 3. Fetches the observation timeseries over the same window
 4. Returns a joined response with observation, threshold bands, and a

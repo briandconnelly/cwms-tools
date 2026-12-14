@@ -6,6 +6,10 @@ continuation the producer recomputes the result set over the locked offices
 and validates the hash + total; any mismatch (changed query/filter, or a
 catalog that shifted under us) raises `invalid_cursor` so the agent restarts
 without the cursor rather than silently skipping or duplicating rows.
+
+Both tools also carry `order`, a hash of the full sorted result identities,
+checked with `ensure_order` so a same-count reorder is rejected: search since
+#190, browse since #229. A cursor without `order` is rejected by both.
 """
 
 from __future__ import annotations
@@ -123,7 +127,9 @@ def ensure_total(cursor: dict[str, Any], *, total: int) -> None:
 def ensure_order(cursor: dict[str, Any], *, order: str) -> None:
     """Post-assembly check: the full result set must be in the cursor's order.
 
-    A cursor without `order` (minted before #190) also fails, and restarts.
+    Used by search (guard added in #190) and browse (#229). A cursor without
+    `order` (search cursors minted before #190, browse before #229) also fails,
+    and restarts.
     """
     if cursor.get("order") != order:
         raise invalid_cursor(

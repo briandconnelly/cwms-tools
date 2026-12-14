@@ -1371,10 +1371,9 @@ def test_browse_region_cursor_without_kind_rejected_when_kind_added(kind_catalog
     assert exc.value.envelope.code is ErrorCode.INVALID_CURSOR
 
 
-def test_browse_region_no_kind_request_hash_is_unchanged(kind_catalog) -> None:
-    """A pre-#133 cursor (hash over office/bbox/state only) must still validate."""
-    legacy_req = pagination.request_hash({"office": "SWT", "bbox": None, "state": "OK"})
-    assert places._browse_request_hash(office="SWT", bbox=None, state="OK", kind=None) == legacy_req
+def test_browse_region_legacy_cursor_without_order_is_rejected(kind_catalog) -> None:
+    """#229: a pre-guard cursor (no `order`) restarts, as a search cursor does."""
+    legacy_req = places._browse_request_hash(office="SWT", bbox=None, state="OK", kind=None)
     legacy_cursor = pagination.encode_cursor(
         {
             "v": pagination.CURSOR_VERSION,
@@ -1384,8 +1383,63 @@ def test_browse_region_no_kind_request_hash_is_unchanged(kind_catalog) -> None:
             "total": 6,  # rows with state OK
         }
     )
-    page = places.browse_region(office="SWT", state="OK", limit=1, cursor=legacy_cursor)
-    assert page["result_count"] == 1
+    with pytest.raises(CwmsToolsError) as exc:
+        places.browse_region(office="SWT", state="OK", limit=1, cursor=legacy_cursor)
+    env = exc.value.envelope
+    assert env.code is ErrorCode.INVALID_CURSOR
+    assert env.details is not None and "restart" in (env.details.reason or "").lower()
+
+
+def test_browse_region_unknown_state_is_invalid_field_before_any_upstream_call(
+    monkeypatch,
+) -> None:
+    def boom(*a, **k):
+        raise AssertionError("upstream called before state validation")
+
+    monkeypatch.setattr(places.catalog, "enrich_locations", boom)
+    monkeypatch.setattr(places.offices, "require_known_office", boom)
+    for bad in ("ZZ", "", "  ", "Oklahoma"):
+        with pytest.raises(CwmsToolsError) as exc:
+            places.browse_region(office="SWT", state=bad)
+        env = exc.value.envelope
+        assert env.code is ErrorCode.INVALID_FIELD
+        assert env.details is not None and env.details.field == "state"
+
+
+def test_browse_region_state_is_normalized_for_filter_echo_and_cursor(kind_catalog) -> None:
+    upper = places.browse_region(office="SWT", state="OK", limit=1)
+    lower = places.browse_region(office="SWT", state=" ok ", limit=1)
+    assert lower["state"] == upper["state"] == "OK"
+    assert lower["total_count"] == upper["total_count"] == 6
+    assert lower["next_cursor"] == upper["next_cursor"]
+    # A cursor minted with one case continues under the other.
+    page2 = places.browse_region(office="SWT", state="ok", limit=1, cursor=upper["next_cursor"])
+    assert page2["state"] == "OK" and page2["result_count"] == 1
+    assert places.browse_region(office="SWT")["state"] is None
+
+
+def test_browse_region_same_count_reorder_between_pages_is_rejected(
+    kind_catalog, monkeypatch
+) -> None:
+    p1 = places.browse_region(office="SWT", limit=2)
+    rows = _kind_rows()
+    # Same count, different order: swap the data-bearing ranking of two rows.
+    for r in rows:
+        if r["name"] == "DAM1":
+            r["parameter_count"] = 1
+        elif r["name"] == "DAM1-GAGE":
+            r["parameter_count"] = 3
+    monkeypatch.setattr(places.catalog, "enrich_locations", lambda office, use_cache=True: rows)
+    with pytest.raises(CwmsToolsError) as exc:
+        places.browse_region(office="SWT", limit=2, cursor=p1["next_cursor"])
+    assert exc.value.envelope.code is ErrorCode.INVALID_CURSOR
+    assert "order" in exc.value.envelope.message
+
+
+def test_browse_region_office_plus_state_still_works(kind_catalog) -> None:
+    payload = places.browse_region(office="SWT", state="tx")
+    assert [r["name"] for r in payload["results"]] == ["dam2"]
+    assert payload["state"] == "TX"
 
 
 def test_browse_region_kind_data_at_uses_full_catalog(kind_catalog) -> None:
@@ -1596,7 +1650,7 @@ def test_search_places_temporary_error_on_the_final_hop_is_reported_not_hinted(
     # read as a confirmed miss there; it defers to `partial_reasons`.
     assert payload["offices_searched"] == ["NWDM", "SWT"]
     note = payload["scope_note"]["message"]
-    assert "was returned" in note and "`partial_reasons` failed" in note
+    assert "was returned" in note and "reports a failed search was not actually searched" in note
 
 
 def test_search_places_single_resolved_office_error_does_not_swallow_a_continuation(
@@ -2627,6 +2681,7 @@ def test_search_places_failed_office_catalog_is_not_an_empty_vocabulary(monkeypa
     # read successfully, so nothing is suggested.
     out = places.search_places("Carters", office="SAM", parameter="Stro")
     assert "parameter_suggestions" not in out
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (internal_error: RuntimeError)"]
 
 
 def test_search_places_vocabulary_from_successful_offices_only(monkeypatch):
@@ -2639,6 +2694,7 @@ def test_search_places_vocabulary_from_successful_offices_only(monkeypatch):
     out = places.search_places("Carters", office="SAM", parameter="elev2")
     assert sorted(set(calls)) == ["SAM", "SWT"]
     assert out["parameter_suggestions"] == ["Elev"]
+    assert out["partial_reasons"] == ["SWT: sibling_lookup_failed (internal_error: RuntimeError)"]
 
 
 def test_search_places_empty_successful_catalog_still_counts(monkeypatch):
@@ -2745,3 +2801,216 @@ def test_search_places_failed_office_matched_rows_do_not_leak_codes(monkeypatch)
     _office_catalog(monkeypatch, {"SAM": [rows[0]], "SWT": RuntimeError("CDA down")})
     out = places.search_places("Lake", office="SAM", parameter="Stro")
     assert "Stor" not in (out.get("parameter_suggestions") or [])
+
+
+# --- #224: a failed whole-office fallback read is partial, never silent -------
+
+
+def _upstream_err() -> CwmsToolsError:
+    return CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "CDA down", temporary=True)
+
+
+def test_fallback_failure_with_parameter_is_partial_and_not_counted(monkeypatch):
+    """A barren parent whose sibling lookup failed is unresolved, not a confirmed non-match."""
+    _gather_returning(monkeypatch, [[_row("Carters", co_located=["Carters-D1"])]])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("Carters", office="SAM", parameter="Temp-Water")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["nearby_non_matching_count"] == 0
+    assert "parameter_suggestions" not in out
+    assert (
+        "sibling_lookup_failed` entry means the office was searched"
+        in (out["scope_note"]["message"])
+    )
+
+
+def test_fallback_failure_without_parameter_is_partial(monkeypatch):
+    """The data_at discovery path (no parameter) must also surface the failure."""
+    _gather_returning(monkeypatch, [[_row("Carters", co_located=["Carters-D1"])]])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("Carters", office="SAM")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["results"][0]["data_at"] == []
+    assert (
+        "sibling_lookup_failed` entry means the office was searched"
+        in (out["scope_note"]["message"])
+    )
+
+
+def test_fallback_unexpected_error_is_sanitized(monkeypatch):
+    _gather_returning(monkeypatch, [[_row("Carters")]])
+    _office_catalog(monkeypatch, {"SAM": RuntimeError("secret /tmp/path boom")})
+    out = places.search_places("Carters", office="SAM", parameter="Temp-Water")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (internal_error: RuntimeError)"]
+    assert "secret" not in repr(out)
+
+
+def test_fallback_empty_success_is_not_partial(monkeypatch):
+    _gather_returning(monkeypatch, [[_row("Carters")]])
+    _office_catalog(monkeypatch, {"SAM": []})
+    out = places.search_places("Carters", office="SAM", parameter="Temp-Water")
+    assert "partial" not in out
+    assert out["nearby_non_matching_count"] == 1
+
+
+def test_fallback_failure_reported_once_per_office(monkeypatch):
+    rows = [_row("A"), _row("B"), _row("C")]
+    _gather_returning(monkeypatch, [rows])
+    calls = _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("x", office="SAM", parameter="Temp-Water")
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert calls == ["SAM"], "a failed read is memoized, not retried per row"
+
+
+def test_fallback_failure_only_in_failed_office_is_counted_for_others(monkeypatch):
+    rows = [_row("A"), _row("B", office_id="SWT")]
+    _gather_returning(monkeypatch, [rows])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err(), "SWT": []})
+    out = places.search_places("x", office="SAM", parameter="Temp-Water")
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["nearby_non_matching_count"] == 1
+
+
+def test_fallback_failure_still_counts_data_bearing_non_matches(monkeypatch):
+    """Copilot #252: a data-bearing row can never be kept via siblings, so it is a
+    confirmed non-match even when its office's whole-office read failed."""
+    rows = [_published("Gage", "Volt-Battery"), _row("Barren")]
+    _gather_returning(monkeypatch, [rows])
+    _office_catalog(monkeypatch, {"SAM": _upstream_err()})
+    out = places.search_places("x", office="SAM", parameter="Temp-Water")
+    assert out["partial"] is True
+    assert out["partial_reasons"] == ["SAM: sibling_lookup_failed (upstream_error)"]
+    assert out["nearby_non_matching_count"] == 1
+
+
+# --- concurrent office gathering (#231a) ---------------------------------------
+
+
+def _gather_rows(office_id: str) -> list[dict]:
+    return [{"office_id": office_id, "name": f"{office_id}-X", "parameter_count": 1}]
+
+
+@pytest.fixture
+def gather_pool(monkeypatch: pytest.MonkeyPatch):
+    from cwms_tools.core import concurrency
+
+    def configure(workers: int) -> None:
+        monkeypatch.setenv("CWMS_TOOLS_WORKERS", str(workers))
+        concurrency._reset_for_tests()
+
+    configure(4)
+    yield configure
+    concurrency._reset_for_tests()
+
+
+def test_gather_enriched_offices_overlap(monkeypatch, gather_pool) -> None:
+    gather_pool(8)  # fan-out parallelism is fanout_budget() == 4
+    import threading
+
+    barrier = threading.Barrier(3, timeout=10)  # only passes if all 3 run at once
+
+    def search(office_id, query, *, use_cache=True):
+        barrier.wait()
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    rows, reasons, temp = places._gather_enriched(
+        ["SWT", "MVS", "LRN"], "q", use_cache=True, reraise_single=False
+    )
+    assert [r["office_id"] for r in rows] == ["SWT", "MVS", "LRN"]
+    assert reasons == [] and temp == []
+
+
+def test_gather_enriched_order_is_input_order_when_completion_reverses(
+    monkeypatch, gather_pool
+) -> None:
+    gather_pool(8)  # fan-out parallelism is fanout_budget() == 4
+    import threading
+
+    order = ["A", "B", "C"]
+    gates = {o: threading.Event() for o in order}
+    barrier = threading.Barrier(3, timeout=10)
+    gates["C"].set()
+
+    def search(office_id, query, *, use_cache=True):
+        barrier.wait()
+        gates[office_id].wait(10)
+        prev = {"B": "A", "C": "B"}.get(office_id)
+        if prev:
+            gates[prev].set()
+        if office_id == "B":
+            raise CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "x", temporary=True)
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    rows, reasons, temp = places._gather_enriched(order, "q", use_cache=True, reraise_single=False)
+    assert [r["office_id"] for r in rows] == ["A", "C"]
+    assert reasons == ["B: upstream_error"]
+    assert temp == ["B"]
+
+
+def test_gather_enriched_all_offices_failing(monkeypatch, gather_pool) -> None:
+    def search(office_id, query, *, use_cache=True):
+        if office_id == "B":
+            raise RuntimeError("boom")
+        raise CwmsToolsError.of(ErrorCode.NOT_FOUND, "x")
+
+    monkeypatch.setattr(locations, "search", search)
+    rows, reasons, temp = places._gather_enriched(
+        ["A", "B", "C"], "q", use_cache=True, reraise_single=False
+    )
+    assert rows == []
+    assert reasons == ["A: not_found", "B: internal_error (RuntimeError)", "C: not_found"]
+    assert temp == []
+
+
+def test_gather_enriched_single_office_reraises(monkeypatch, gather_pool) -> None:
+    def search(office_id, query, *, use_cache=True):
+        raise CwmsToolsError.of(ErrorCode.NOT_FOUND, "x")
+
+    monkeypatch.setattr(locations, "search", search)
+    with pytest.raises(CwmsToolsError):
+        places._gather_enriched(["A"], "q", use_cache=True, reraise_single=True)
+
+
+def test_gather_enriched_deadline_exhausted_mid_fanout(monkeypatch, gather_pool) -> None:
+    import time
+
+    from cwms_tools.core import deadline
+
+    gather_pool(1)  # serial, so later offices are still queued when the budget lapses
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.2")
+    ran: list[str] = []
+
+    def search(office_id, query, *, use_cache=True):
+        ran.append(office_id)
+        time.sleep(0.4)
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    with deadline.scope():
+        rows, reasons, temp = places._gather_enriched(
+            ["A", "B", "C"], "q", use_cache=True, reraise_single=False
+        )
+    assert ran == ["A"]
+    assert [r["office_id"] for r in rows] == ["A"]
+    assert reasons == ["B: upstream_error", "C: upstream_error"]
+    assert temp == ["B", "C"]
+
+
+def test_gather_enriched_single_worker_matches_concurrent_output(monkeypatch, gather_pool) -> None:
+    def search(office_id, query, *, use_cache=True):
+        if office_id == "B":
+            raise CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "x", temporary=True)
+        return _gather_rows(office_id)
+
+    monkeypatch.setattr(locations, "search", search)
+    offices_ = ["A", "B", "C", "D"]
+    gather_pool(1)
+    serial = places._gather_enriched(offices_, "q", use_cache=True, reraise_single=False)
+    gather_pool(4)
+    parallel = places._gather_enriched(offices_, "q", use_cache=True, reraise_single=False)
+    assert serial == parallel
