@@ -433,8 +433,10 @@ def _continuation(
 ) -> tuple[list[str], dict[str, Any] | None]:
     """Decide the continuation `partial_reasons` and `repair_hint` for a search.
 
-    `implicit_scope` is true when the caller omitted `office` on a fresh search
-    (no cursor). `actionable` is `_has_actionable_match` over every match: an
+    `implicit_scope` is true when a fresh search (no cursor) omitted `office` and
+    `state` and its scope came from the cache; a cold discovery scope seeded from
+    the curated list (#231) is not implicit and continues like an explicit list.
+    `actionable` is `_has_actionable_match` over every match: an
     implicit search whose matches are all barren still widens (#187). Hints
     apply to that case, and — for the budget hint — to any fresh search; an
     explicit empty list is a deliberate "search nothing" and is never widened.
