@@ -28,7 +28,7 @@ READ_VARS: tuple[str, ...] = (
     "CWMS_TOOLS_REPO_URL",
     "CWMS_TOOLS_USER_AGENT_EXTRA",
     "CWMS_TOOLS_OPERATOR_EMAIL",
-    "CWMS_TOOLS_MAX_RPS",  # declared, not enforced in v0.1.0
+    "CWMS_TOOLS_MAX_RPS",  # declared, not yet enforced
     "CWMS_API_KEY",  # declared, unused in v0.1.0
     "CWMS_TOKEN",  # declared, unused in v0.1.0
 )

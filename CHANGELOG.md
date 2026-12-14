@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Rewrote the README as a short introduction for new users, with a worked example,
+  Claude Code plugin install steps, and a `uvx` MCP config that works outside a
+  checkout. CLI and MCP contract details moved to `docs/reference.md`.
+
 ### Added
 
 - `cwms-tools mcp serve --allowed-host HOST` (repeatable) for the streamable-http
