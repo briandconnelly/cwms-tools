@@ -43,6 +43,41 @@ def test_value_cli_producer_exception_is_an_item_error(monkeypatch) -> None:
     assert _PRIVATE_DETAIL not in result.stdout
 
 
+def test_value_cli_batch_continues_after_unexpected_exception(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def crash_then_succeed(office, name, parameter, **_):
+        calls.append(name)
+        if name == "CRASH":
+            raise RuntimeError(_PRIVATE_DETAIL)
+        return {
+            "ts_id": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev",
+            "office_id": "SWT",
+            "location": "FOSS",
+            "parameter": "Elev",
+            "unit": "ft",
+            "publisher": "Ccp-Rev",
+            "value": 1.5,
+            "timestamp": "2026-01-01T00:00:00Z",
+            "status_class": "unknown",
+            "thresholds_active": [],
+            "level_lookup_status": "skipped",
+        }
+
+    monkeypatch.setattr(values, "get_value", crash_then_succeed)
+    result = CliRunner().invoke(app, ["value", "get", "SWT/CRASH/Elev", "SWT/FOSS/Elev"])
+    assert calls == ["CRASH", "FOSS"]
+    assert result.exit_code == WRAPPER_BUG
+    assert result.stderr == ""
+    batch = json.loads(result.stdout)
+    assert [item["id"] for item in batch["results"]] == ["SWT/CRASH/Elev", "SWT/FOSS/Elev"]
+    assert [item["ok"] for item in batch["results"]] == [False, True]
+    assert batch["results"][0]["error"]["code"] == "wrapper_bug"
+    assert batch["summary"] == {"requested": 2, "ok": 1, "failed": 1}
+    assert batch["partial"] is True
+    assert _PRIVATE_DETAIL not in result.stdout
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("malformed_payload", [False, True])
 async def test_value_mcp_producer_or_validation_exception_is_structured(
