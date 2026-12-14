@@ -67,7 +67,8 @@ def serve(
             help=(
                 "MCP transport. 'stdio' speaks JSON-RPC over stdin/stdout "
                 "and is the right choice for local agent runtimes. "
-                "'streamable-http' binds an HTTP listener for shared/remote use."
+                "'streamable-http' binds an HTTP listener (loopback by default; "
+                "see --host and --allowed-host for proxy or remote use)."
             ),
             case_sensitive=False,
         ),
@@ -86,11 +87,27 @@ def serve(
             help="HTTP bind port. Only used when --transport is streamable-http.",
         ),
     ] = 8765,
+    allowed_host: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allowed-host",
+            help=(
+                "Host header value the HTTP server accepts, e.g. the public "
+                "hostname of a reverse proxy or tunnel. Repeatable. On a "
+                "loopback bind, requests naming any other host get 421 "
+                "Misdirected Request. Defaults to FastMCP's setting "
+                "(FASTMCP_HTTP_ALLOWED_HOSTS). Only used when --transport is "
+                "streamable-http."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Launch the cwms-tools MCP server.
 
     Local example:    cwms-tools mcp serve --transport stdio
     Remote example:   cwms-tools mcp serve --transport streamable-http --port 8765
+    Behind a proxy:   cwms-tools mcp serve --transport streamable-http \\
+                          --allowed-host mcp.example.com
     """
     transport_norm = transport.lower().strip()
 
@@ -115,7 +132,7 @@ def serve(
     if transport_norm in {"stdio", "stdin/stdout"}:
         _serve_stdio(server)
     else:
-        _serve_http(server, host=host, port=port)
+        _serve_http(server, host=host, port=port, allowed_hosts=allowed_host)
 
 
 def _serve_stdio(server: Any) -> None:
@@ -133,12 +150,22 @@ def _serve_stdio(server: Any) -> None:
         sys.stdout = sys.__stdout__
 
 
-def _serve_http(server: Any, *, host: str, port: int) -> None:
-    """Run streamable-http transport."""
+def _serve_http(
+    server: Any, *, host: str, port: int, allowed_hosts: list[str] | None = None
+) -> None:
+    """Run streamable-http transport.
+
+    ``allowed_hosts`` is passed only when given, so FastMCP's own setting
+    (``FASTMCP_HTTP_ALLOWED_HOSTS``) still applies otherwise.
+    """
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, force=True)
+    kwargs: dict[str, Any] = {}
+    if allowed_hosts:
+        kwargs["allowed_hosts"] = allowed_hosts
     server.run(
         transport="streamable-http",
         host=host,
         port=port,
         show_banner=False,
+        **kwargs,
     )

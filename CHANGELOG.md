@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cwms-tools mcp serve --allowed-host HOST` (repeatable) for the streamable-http
+  transport. Since 0.12.0 raised the FastMCP floor to 4.2.9, a server on the default
+  loopback bind answers `421 Misdirected Request` when a reverse proxy or tunnel
+  forwards a different `Host` header. Pass the public hostname with `--allowed-host`,
+  or set `FASTMCP_HTTP_ALLOWED_HOSTS`. stdio is unaffected (#267).
+
 ### Fixed
 
 - `cwms_get_history` and `cwms-tools value history` with `rollup` `hourly` or
