@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (e.g. a permanent `not_found`); a retry returns the cached answer. An unexpected error on
   one sensor still stops the remaining reads from starting, and a ghost sensor read no longer
   triggers the office-wide timeseries catalog fetch (the profile row keeps only the error code).
+
+
 - `cwms_search_places` / `cwms-tools search` now fetch the budgeted offices of one call
   concurrently instead of one after another (refs #231, part a). Results, partial reasons,
   skipped offices and repair hints keep their serial order and content. The new shared
@@ -29,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it is serial) and upstream requests stay bounded by the shared permit. The first
   bare search still reads only the cache (part b is unchanged).
 
+
+
+- Cache presence probes (`location_catalog_cached`, `ts_catalog_cached`) no longer
+  deserialize the cached catalog (#234). A new `Cache.contains` answers membership from
+  diskcache's index (honoring TTL, delete/clear and the `--no-cache`/`--isolated` bypass
+  like `get`) without unpickling the value or refilling L1. On a cold L1 with 30 warm
+  office catalogs (18 MB on disk) the probe across the curated offices drops from about
+  83 ms to about 6 ms. A later real read of the same catalog still pays the load once, so
+  a bare search that goes on to read every cached office is unchanged overall.
 ### Fixed
 
 - Make the two-tier cache safe under concurrent use (#225). The in-process L1 is now

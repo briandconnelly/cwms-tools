@@ -8,13 +8,14 @@ enrichment shape (`parameter_count`, `publishers`, `co_located`, `freshness`).
 from __future__ import annotations
 
 import json
+import time
 
 import cwms
 import pytest
 import responses
 
 from cwms_tools.core import catalog, session
-from cwms_tools.core.cache import Cache, set_cache
+from cwms_tools.core.cache import Cache, get_cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 
 from .conftest import fixture_path
@@ -757,6 +758,96 @@ def test_location_catalog_cached_flips_after_get_locations_catalog(configured, m
     assert catalog.location_catalog_cached("SWT") is True
     assert catalog.location_catalog_cached("SWT", like="FOSS") is False
     assert catalog.location_catalog_cached("MVS") is False
+
+
+_UNPICKLES: list[int] = []
+
+
+def _rebuild_marker() -> _Marker:
+    _UNPICKLES.append(1)
+    return _Marker()
+
+
+class _Marker:
+    """Pickles fine; every unpickle (a real value load) is recorded in `_UNPICKLES`."""
+
+    def __reduce__(self):
+        return (_rebuild_marker, ())
+
+
+def _presence_probes():
+    """(label, key builder, probe, ttl namespace) for both presence probes."""
+    return [
+        (
+            "location",
+            lambda: catalog._location_catalog_key("SWT", None),
+            lambda: catalog.location_catalog_cached("SWT"),
+            "location_catalog",
+        ),
+        (
+            "ts",
+            lambda: catalog._ts_catalog_key("SWT", like=None, include_extents=True),
+            lambda: catalog.ts_catalog_cached("SWT", include_extents=True),
+            "ts_catalog",
+        ),
+    ]
+
+
+@pytest.fixture(params=["location", "ts"])
+def probe_case(request, configured):
+    _UNPICKLES.clear()
+    case = next(c for c in _presence_probes() if c[0] == request.param)
+    yield case
+    _UNPICKLES.clear()
+
+
+def test_presence_probe_l1_hit_does_not_deserialize(probe_case) -> None:
+    _, key, probe, ns = probe_case
+    cache = get_cache()
+    cache.set(key(), {"payload": _Marker()}, ttl=cache.ttl_for(ns))
+    assert probe() is True
+    assert _UNPICKLES == []
+
+
+def test_presence_probe_l2_hit_does_not_deserialize_or_fill_l1(probe_case) -> None:
+    _, key, probe, ns = probe_case
+    cache = get_cache()
+    cache.set(key(), {"payload": _Marker()}, ttl=cache.ttl_for(ns))
+    cache._l1.clear()  # cold L1, warm L2: the bare-search case
+    assert probe() is True
+    assert _UNPICKLES == []
+    assert cache._l1.get(key()) is None
+
+
+def test_presence_probe_miss_and_expiry(probe_case) -> None:
+    _, key, probe, _ = probe_case
+    cache = get_cache()
+    assert probe() is False
+    cache.set(key(), {"payload": _Marker()}, ttl=0)  # already expired
+    assert probe() is False
+    assert _UNPICKLES == []
+
+
+def test_presence_probe_expired_l1_entry_is_a_miss(probe_case, monkeypatch) -> None:
+    _, key, probe, ns = probe_case
+    cache = get_cache()
+    cache.set(key(), {"payload": 1}, ttl=cache.ttl_for(ns))
+    cache._l2.delete(key())
+    monkeypatch.setattr(cache, "_clock", lambda: time.time() + 10**7)
+    assert probe() is False
+
+
+@pytest.mark.parametrize("flag", ["_CWMS_TOOLS_NO_CACHE", "_CWMS_TOOLS_ISOLATED"])
+def test_presence_probe_honors_bypass_flags(probe_case, monkeypatch, flag) -> None:
+    _, key, probe, ns = probe_case
+    cache = get_cache()
+    cache.set(key(), {"payload": _Marker()}, ttl=cache.ttl_for(ns))
+    assert probe() is True
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    if flag == "_CWMS_TOOLS_ISOLATED":
+        monkeypatch.setenv(flag, "1")
+    assert probe() is False  # the real read would skip the cache too
+    assert _UNPICKLES == []
 
 
 SUGGEST_LOCATIONS = {

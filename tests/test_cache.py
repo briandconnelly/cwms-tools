@@ -420,6 +420,9 @@ class _HookedL2:
             hook()
         return self._inner.set(*args, **kwargs)
 
+    def __contains__(self, key: object) -> bool:
+        return key in self._inner
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
@@ -775,4 +778,247 @@ def test_cold_get_never_misses_while_file_backed_value_is_replaced(
     finally:
         _close_thread_connections()
         _OPEN_L2.clear()
+        cache.close()
+
+
+# --- `contains`: membership without deserializing the value (#234) ---------------
+
+_LOADS: list[int] = []
+
+
+def _rebuild_counted() -> _Counted:
+    _LOADS.append(1)
+    return _Counted()
+
+
+class _Counted:
+    """Pickles fine; every unpickle (a real value load) is recorded in `_LOADS`."""
+
+    def __reduce__(self) -> tuple[Callable[[], _Counted], tuple[()]]:
+        return (_rebuild_counted, ())
+
+
+@pytest.fixture
+def counted() -> Iterator[list[int]]:
+    _LOADS.clear()
+    yield _LOADS
+    _LOADS.clear()
+
+
+def test_contains_l1_hit_loads_nothing(tmp_path: Path, counted: list[int]) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache.set("k", _Counted(), ttl=60)
+        assert cache.contains("k") is True
+        assert counted == []
+    finally:
+        cache.close()
+
+
+def test_contains_l2_only_hit_loads_nothing_and_does_not_promote(
+    tmp_path: Path, counted: list[int]
+) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache.set("k", _Counted(), ttl=60)
+        cache._l1.clear()
+        assert cache.contains("k") is True
+        assert counted == []  # no unpickle
+        assert cache._l1.get("k") is None  # and no L2 -> L1 promotion
+        # A real read afterwards still works and is the one thing that loads.
+        assert isinstance(cache.get("k"), _Counted)
+        assert counted == [1]
+    finally:
+        cache.close()
+
+
+def test_contains_miss(tmp_path: Path) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        assert cache.contains("never-set") is False
+    finally:
+        cache.close()
+
+
+def test_contains_miss_does_not_create_the_cache_dir(tmp_path: Path) -> None:
+    target = tmp_path / "never-made"
+    cache = Cache(directory=target)
+    try:
+        assert cache.contains("k") is False
+        assert not target.exists()
+    finally:
+        cache.close()
+
+
+def test_contains_expired_in_l1_with_l2_absent_is_a_miss(tmp_path: Path) -> None:
+    # `get` treats an expired L1 entry as a miss and falls through to L2; so must
+    # `contains`. Here L2 was deleted, so both answer False.
+    clock = _FakeClock()
+    cache = Cache(directory=tmp_path / "c", clock=clock)
+    try:
+        cache.set("k", "v", ttl=60)
+        cache._l2.delete("k")
+        clock.now += 59
+        assert cache.contains("k") is True
+        clock.now += 1
+        assert cache.contains("k") is False
+        assert cache.get("k") is None
+    finally:
+        cache.close()
+
+
+def test_contains_agrees_with_get_when_only_l1_expired(tmp_path: Path) -> None:
+    clock = _FakeClock()
+    cache = Cache(directory=tmp_path / "c", clock=clock)
+    try:
+        cache.set("k", "v", ttl=3600)
+        _, l2_expiry = cache._l2.get("k", expire_time=True)
+        clock.now = l2_expiry + 1  # L1 expired; real-clock L2 still live
+        assert cache.contains("k") is (cache.get("k") is not None)
+    finally:
+        cache.close()
+
+
+def test_contains_expired_in_l2_is_a_miss(tmp_path: Path, counted: list[int]) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache._l2.set("k", _Counted(), expire=0.05)
+        time.sleep(0.1)
+        assert cache.contains("k") is False
+        assert counted == []
+    finally:
+        cache.close()
+
+
+def test_contains_false_after_delete_and_clear(tmp_path: Path) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache.set("a", 1, ttl=60)
+        cache.set("b", 1, ttl=60)
+        cache.delete("a")
+        assert cache.contains("a") is False
+        assert cache.contains("b") is True
+        cache.clear()
+        assert cache.contains("b") is False
+    finally:
+        cache.close()
+
+
+def test_contains_zero_and_negative_ttl_is_a_miss(tmp_path: Path) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache.set("z", "v", ttl=0)
+        cache.set("n", "v", ttl=-5)
+        assert cache.contains("z") is False
+        assert cache.contains("n") is False
+    finally:
+        cache.close()
+
+
+def test_contains_none_ttl_never_expires(tmp_path: Path) -> None:
+    clock = _FakeClock()
+    cache = Cache(directory=tmp_path / "c", clock=clock)
+    try:
+        cache.set("k", "v", ttl=None)
+        clock.now += 10 * 365 * 24 * 3600
+        assert cache.contains("k") is True
+        cache._l1.clear()
+        assert cache.contains("k") is True
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize("flag", ["_CWMS_TOOLS_NO_CACHE", "_CWMS_TOOLS_ISOLATED"])
+def test_contains_under_bypass_is_false_without_disk_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    seed = Cache(directory=tmp_path / "c")
+    seed.set("k", 1, ttl=600)
+    seed.close()
+    monkeypatch.setenv("_CWMS_TOOLS_NO_CACHE", "1")
+    if flag == "_CWMS_TOOLS_ISOLATED":
+        monkeypatch.setenv(flag, "1")
+    cache = Cache(directory=tmp_path / "c")
+    assert cache.get("k") is None
+    assert cache.contains("k") is False  # same answer as get
+    assert cache._l2_store is None  # never opened L2
+    cache.close()
+
+
+def test_contains_never_true_for_a_key_a_completed_delete_removed(
+    hooked: tuple[Cache, _HookedL2],
+) -> None:
+    # An in-flight L2 membership check overlapping a delete may answer either way,
+    # but once `delete` has returned, `contains` must be False in both tiers.
+    cache, l2 = hooked
+    cache.set("k", "v", ttl=60)
+    cache._l1.clear()
+    t = threading.Thread(target=cache.delete, args=("k",))
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert l2._inner.get("k") is None
+    assert cache.contains("k") is False
+
+
+def test_contains_does_not_wait_on_a_stripe_held_by_a_slow_cold_read(
+    hooked: tuple[Cache, _HookedL2],
+) -> None:
+    # `contains` holds no stripe lock: it must not queue behind a slow L2 read/write
+    # of the same stripe, and an L1 hit takes only the L1 lock.
+    cache, l2 = hooked
+    l2._inner.set("k", "v", expire=60)
+    results: list[bool] = []
+
+    def during_read() -> None:
+        t = threading.Thread(target=lambda: results.append(cache.contains("k")))
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    l2.after_get = during_read
+    assert cache.get("k") == "v"
+    assert results == [True]
+
+
+def _drop_payload_files(cache: Cache) -> int:
+    """Delete every file-backed `.val` payload, keeping the sqlite index rows."""
+    victims = [p for p in cache.directory.rglob("*.val")]
+    for p in victims:
+        p.unlink()
+    return len(victims)
+
+
+def test_contains_true_for_index_row_whose_payload_file_is_missing_pinned(
+    tmp_path: Path,
+) -> None:
+    # Pinned limit: `contains` reports a live index row, not a readable payload.
+    # With a file-backed value whose file was removed externally, `get` misses
+    # (diskcache swallows the IOError) while `contains` stays True.
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        cache.set("k", {"blob": "x" * 200_000}, ttl=600)  # > 32 KB: file-backed
+        assert _drop_payload_files(cache) == 1
+        cache._l1.clear()
+        assert cache.contains("k") is True
+        assert cache.get("k") is None
+    finally:
+        cache.close()
+
+
+def test_missing_payload_file_self_heals_after_the_read_path_resets_the_key(
+    tmp_path: Path,
+) -> None:
+    cache = Cache(directory=tmp_path / "c")
+    try:
+        value = {"blob": "x" * 200_000}
+        cache.set("k", value, ttl=600)
+        _drop_payload_files(cache)
+        cache._l1.clear()
+        assert cache.contains("k") is True and cache.get("k") is None  # disagree
+        cache.set("k", value, ttl=600)  # what the caller's refetch does
+        cache._l1.clear()
+        assert cache.contains("k") is True
+        assert cache.get("k") == value
+    finally:
         cache.close()
