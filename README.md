@@ -59,7 +59,9 @@ It does not provide forecasts or write data.
 
 The `cwms` plugin in the
 [briandconnelly-plugins](https://github.com/briandconnelly/briandconnelly-plugins)
-marketplace configures the server for you. In Claude Code:
+marketplace configures the server for you. It launches the server with `uvx`,
+so [uv](https://docs.astral.sh/uv/) must be installed and on your `PATH`. In
+Claude Code:
 
 ```text
 /plugin marketplace add briandconnelly/briandconnelly-plugins
@@ -137,7 +139,7 @@ variable; the ones most often changed are:
 | `CWMS_TOOLS_OPERATOR_EMAIL` | Contact email sent to the API operator. |
 
 See the [reference](docs/reference.md#environment-variables) for the full list,
-or run `cwms-tools env` to see what is in effect.
+or run `cwms-tools config show --resolved` to see the settings in effect.
 
 ## About CWMS data
 

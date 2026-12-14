@@ -25,8 +25,8 @@ Force it with `--machine` or `--json`.
 cwms-tools whoami        # resolved session and upstream API root
 cwms-tools schema        # command tree, output classes, exit codes, env inputs, MCP tools/resources
 cwms-tools fingerprint   # SHA-256 over the agent-visible capability surface
-cwms-tools env           # CWMS_TOOLS_* variables and their resolved values
-cwms-tools config show --resolved
+cwms-tools env           # CWMS_TOOLS_* variables as set (raw values, secrets redacted)
+cwms-tools config show --resolved   # effective settings, defaults applied
 ```
 
 ### Exit codes
@@ -54,8 +54,9 @@ CURSOR=$(echo "$RESULT" | python -c "import sys,json; print(json.load(sys.stdin)
 cwms-tools --machine place search "Reservoir" --office NWDM --cursor "$CURSOR"
 ```
 
-`value history` sets `next_begin` when the upstream truncates at 300 000
-points. Pass it as `--begin` on the next call to continue the window without
+`value history` returns at most 5,000 raw points per response (the CDA
+upstream separately truncates at 300 000), so even a year of hourly data needs
+more than one call. When a response is cut short it sets `next_begin`. Pass it as `--begin` on the next call to continue the window without
 overlap or gap:
 
 ```bash
