@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-13
+
+0.11.0 was prepared (#249) but never tagged or published; its changes ship in this release.
+
+### Added
+
+- Tests that both MCP protocol eras (`2026-07-28` and `2025-11-25`) serve the same
+  tools, resources, instructions, results and error shapes, in memory and through
+  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out does
+  not reach other FastMCP servers in the process.
+
 ### Changed
 
 - `cwms_search_places` / `cwms-tools place search` with `office` omitted no longer returns an
@@ -51,6 +62,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   office catalogs (18 MB on disk) the probe across the curated offices drops from about
   83 ms to about 6 ms. A later real read of the same catalog still pays the load once, so
   a bare search that goes on to read every cached office is unchanged overall.
+
+- **Behaviour change:** browse cursors minted before this release (no `order`) are now
+  rejected with `invalid_cursor`; restart the browse without `cursor`. Search cursors
+  are unaffected (no cursor-version bump).
+- Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
+  on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
+- Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
+  schemas, results, and error envelopes are unchanged; the serialized `tools/list` is
+  byte-identical.
+- The capability `fingerprint` changes: it hashes the verified FastMCP baseline, now
+  4.2.9, and two newly recorded verified capabilities (`protocol_eras`,
+  `subscriptions_listen_disabled`). Re-pin any cached fingerprint.
+- On `2026-07-28` connections the server keeps advertising no `listChanged` or
+  `resources.subscribe` and answers `subscriptions/listen` with `-32601`, as it did on
+  4.0.11. FastMCP 4.2.5+ serves listen streams by default; this server's catalog is
+  static, so `build_server()` removes the listen handler from its own server; the
+  process-global FastMCP setting and other servers in the process are untouched.
+
 ### Fixed
 
 - Make the two-tier cache safe under concurrent use (#225). The in-process L1 is now
@@ -103,34 +132,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cwms-tools value get` now checks the shape of every id before fetching any of them, so a
   malformed id anywhere in the list exits 2 with the usage error and no upstream calls.
   Previously the ids before it were fetched and their results discarded.
-
-### Changed
-
-- **Behaviour change:** browse cursors minted before this release (no `order`) are now
-  rejected with `invalid_cursor`; restart the browse without `cursor`. Search cursors
-  are unaffected (no cursor-version bump).
-- Refresh locked dependencies (including cwms-python 1.1.4, pandas 3.1, cryptography 51
-  on non-Intel-Mac platforms); the dev type checker floor is now ty 1.4.
-- Require FastMCP 4.2.9 (`fastmcp>=4.2.9,<4.3`, MCP SDK 2.3.0), up from 4.0.11. Tool
-  schemas, results, and error envelopes are unchanged; the serialized `tools/list` is
-  byte-identical.
-- The capability `fingerprint` changes: it hashes the verified FastMCP baseline, now
-  4.2.9, and two newly recorded verified capabilities (`protocol_eras`,
-  `subscriptions_listen_disabled`). Re-pin any cached fingerprint.
-- On `2026-07-28` connections the server keeps advertising no `listChanged` or
-  `resources.subscribe` and answers `subscriptions/listen` with `-32601`, as it did on
-  4.0.11. FastMCP 4.2.5+ serves listen streams by default; this server's catalog is
-  static, so `build_server()` removes the listen handler from its own server; the
-  process-global FastMCP setting and other servers in the process are untouched.
-
-### Added
-
-- Tests that both MCP protocol eras (`2026-07-28` and `2025-11-25`) serve the same
-  tools, resources, instructions, results and error shapes, in memory and through
-  `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out does
-  not reach other FastMCP servers in the process.
-
-### Fixed
 
 - CLI data commands and MCP tools now report unexpected internal failures as
   structured `wrapper_bug` errors without including exception details. A failed
@@ -1450,8 +1451,9 @@ as both a [FastMCP 3](https://gofastmcp.com/) server and a
   ~68 offices) in v0.1.0; `cwms_publishers_for_parameter` answers
   from cached + bounded-fetch offices only.
 
-[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.11.0...HEAD
-[0.11.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...v0.11.0
+[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...v0.12.0
+[0.11.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...4e991c9
 [0.10.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.7.0...v0.8.0
