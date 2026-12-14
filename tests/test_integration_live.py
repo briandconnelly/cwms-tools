@@ -21,7 +21,8 @@ import pytest
 from typer.testing import CliRunner
 
 from cwms_tools.cli.app import app
-from cwms_tools.core import places, session, values
+from cwms_tools.core import catalog, places, session, values
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.offices import REGION_HINTS
 from cwms_tools.core.publishers import parse_ts_id
 from cwms_tools.mcp.server import build_server
@@ -166,3 +167,46 @@ async def test_list_parameters_cli_mcp_parity_live() -> None:
     mcp_payload.pop("source", None)
     mcp_payload.pop("ok", None)
     assert cli_payload == mcp_payload
+
+
+# --------------------------------------------------------------------------
+# upstream invariant: the ts catalog `like` byte limit (#190, #233)
+# --------------------------------------------------------------------------
+
+
+def _like_of_exact_bytes(size: int) -> str:
+    """A valid anchored alternation `^(FOSS|ZZ...)\\.` that is exactly `size` bytes."""
+    prefix, suffix = "^(FOSS|", ")\\."
+    pad = size - len(prefix) - len(suffix)
+    like = f"{prefix}{'Z' * pad}{suffix}"
+    assert len(like.encode("utf-8")) == size
+    return like
+
+
+def test_ts_catalog_like_limit_boundary_live() -> None:
+    """CDA accepts a 512-byte `like` and answers 513 with `500 Database Error`.
+
+    `MAX_TS_LIKE_BYTES` is hard-coded from a live measurement (#190). If CDA
+    moves the limit, batching either wastes requests (limit rose) or breaks
+    (limit fell), so this probes both sides of the boundary.
+    """
+    assert catalog.MAX_TS_LIKE_BYTES == 512
+    limit = catalog.MAX_TS_LIKE_BYTES
+    # Alternate the probes twice: a rejection that repeats while the 512-byte
+    # request keeps passing is the limit; a one-off 500 would not repeat in
+    # step. If the limit rose, the 513 probe passes and `pytest.raises` fails.
+    for _ in range(2):
+        rows = catalog.get_timeseries_catalog(
+            OFFICE, like=_like_of_exact_bytes(limit), use_cache=False
+        )
+        assert isinstance(rows, dict)
+
+        with pytest.raises(CwmsToolsError) as exc_info:
+            catalog.get_timeseries_catalog(
+                OFFICE, like=_like_of_exact_bytes(limit + 1), use_cache=False
+            )
+        assert exc_info.value.envelope.code == ErrorCode.UPSTREAM_ERROR
+        # "returned 500": the envelope message carries the status only, never
+        # the upstream body. 502/503/504 are retried by cwms-python and would
+        # read differently.
+        assert "returned 500" in str(exc_info.value)

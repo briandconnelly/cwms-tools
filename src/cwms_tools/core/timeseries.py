@@ -182,6 +182,7 @@ def require_canonical_ts_id(
     parameter: str,
     *,
     use_cache: bool = True,
+    sibling_repair: bool = True,
 ) -> str:
     """The canonical ts_id for `(office, location, parameter)`, or a self-repairing error.
 
@@ -196,6 +197,10 @@ def require_canonical_ts_id(
     The failure path reads each catalog once: the locations catalog fetched for
     the existence check feeds the suggestion and the single office-wide
     enrichment, which both sibling filters (with and without `parameter`) share.
+
+    `sibling_repair=False` is for callers that keep only the error code (the profile's
+    per-sensor rows): a ghost location then raises `ghost_location` without the
+    office-wide enrichment that builds the sibling repair (no repair, generic text).
     """
     ts_ids = catalog.ts_ids_for_location(office, location, use_cache=use_cache)
     tsid = publishers.pick_canonical(ts_ids, parameter=parameter)
@@ -208,7 +213,11 @@ def require_canonical_ts_id(
         raise catalog.location_not_found_error(
             office, location, payload=loc_payload, endpoints_called=["/catalog/TIMESERIES"]
         )
-    by_name = catalog.enriched_by_name(office, use_cache=use_cache, loc_payload=loc_payload)
+    by_name = (
+        catalog.enriched_by_name(office, use_cache=use_cache, loc_payload=loc_payload)
+        if sibling_repair
+        else {}
+    )
     raise _ghost_location_error(office, location, parameter, by_name)
 
 
