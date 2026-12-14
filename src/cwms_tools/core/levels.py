@@ -22,8 +22,9 @@ from urllib.parse import quote
 import cwms.api as cwms_api
 import cwms.levels.location_levels as ll_api
 
+from cwms_tools.core import deadline
 from cwms_tools.core.cache import build_cache_key, get_cache
-from cwms_tools.core.errors import CwmsToolsError
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.session import current_config
 from cwms_tools.core.upstream import (
     empty_collection_error,
@@ -36,6 +37,14 @@ from cwms_tools.core.upstream import (
 # whose configuration carries seasonalValues / intervalMonths / intervalMinutes
 # as seasonal and route around `get_level_as_timeseries`.
 _SEASONAL_KEYS = ("seasonal-values", "seasonalValues", "interval-months", "intervalMonths")
+
+#: Most `/levels` pages one listing may follow (#226). CDA's default page is 100 rows,
+#: so this covers 1000 levels; a listing that needs more is refused, never truncated.
+MAX_LEVEL_PAGES = 10
+
+#: Bump when the cached listing's completeness semantics change (#226): pre-pagination
+#: entries held only the first page and must not be served as complete.
+_LISTING_KEY_REVISION = "paged-v2"
 
 # Spellings of a level row's id across CDA payload versions.
 _LEVEL_ID_KEYS = ("location-level-id", "level-id", "locationLevelId")
@@ -55,6 +64,9 @@ def list_levels(
     `parameter` are given without an explicit mask, we build the standard
     `<location>.<parameter>.*` mask from them.
 
+    Follows CDA's `next-page` cursor (#226) and raises rather than return or cache a
+    listing it could not complete.
+
     Cached for 24 h in the `levels` namespace. The CWMS `/levels`
     endpoint can be very slow for big offices (NWDM can take a minute
     or more), so caching is what makes `value get` usable for repeat
@@ -66,27 +78,110 @@ def list_levels(
     cache = get_cache()
     ttl = cache.ttl_for("levels")
     cfg = current_config()
-    cache_key = build_cache_key("levels", office, level_id_mask or "", api_root=cfg.api_root)
+    cache_key = build_cache_key(
+        "levels", office, level_id_mask or "", _LISTING_KEY_REVISION, api_root=cfg.api_root
+    )
     if use_cache:
         hit = cache.get(cache_key)
         if hit is not None:
             return hit
 
-    with upstream_call("/levels", operation=f"levels listing for {office} mask={level_id_mask!r}"):
-        data = ll_api.get_location_levels(
-            office_id=office,
-            level_id_mask=level_id_mask,
-        )
-    payload = data.json if hasattr(data, "json") else data
-    rows = _level_entries(payload)
-    # A non-record element is an upstream anomaly like a missing collection: refuse the
-    # whole listing before it is cached (or reaches `level_id_of`).
-    if rows is None or not all(isinstance(r, dict) for r in rows):
-        raise empty_collection_error(
-            endpoint="/levels", operation="levels listing", field="office_id", value=office
-        )
+    rows = _fetch_all_pages(office, level_id_mask)
     cache.set(cache_key, rows, ttl=ttl)
     return rows
+
+
+def _incomplete_listing_error(office: str, reason: str, *, temporary: bool) -> CwmsToolsError:
+    """An unusable `/levels` listing. `temporary` follows `empty_collection_error`: an
+    upstream anomaly may clear on retry; exhausting the page budget is deterministic."""
+    return CwmsToolsError.of(
+        ErrorCode.UPSTREAM_ERROR,
+        f"levels listing for {office} is incomplete: {reason}.",
+        field="office_id",
+        value=office,
+        endpoints_called=["/levels"],
+        temporary=temporary,
+    )
+
+
+def _page_total(meta: dict[str, Any], office: str) -> tuple[bool, int | None]:
+    """`(present, total)` for a page. An absent `total` key is allowed; a present but
+    non-integer (null, string, bool, negative) one is a malformed page."""
+    if "total" not in meta:
+        return False, None
+    t = meta["total"]
+    if not isinstance(t, int) or isinstance(t, bool) or t < 0:
+        raise _incomplete_listing_error(
+            office, f"the upstream page total is malformed ({t!r})", temporary=True
+        )
+    return True, t
+
+
+def _fetch_all_pages(office: str, level_id_mask: str | None) -> list[dict[str, Any]]:
+    """Every row of the `/levels` listing, following CDA's `next-page` cursor (#226).
+
+    Bounded by `MAX_LEVEL_PAGES`, repeated-cursor detection and the per-call deadline.
+    Raises (so nothing is cached and nothing classifies) when a page fails, a cursor is
+    malformed or repeats, the budget runs out, `total` is malformed or changes between
+    pages, or the final row count differs from `total`. When the first page carries no
+    `total`, completeness cannot be checked beyond the cursor chain.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cursor: str | None = None
+    total: int | None = None
+    for page_no in range(MAX_LEVEL_PAGES):
+        deadline.check()
+        with upstream_call(
+            "/levels", operation=f"levels listing for {office} mask={level_id_mask!r}"
+        ):
+            data = ll_api.get_location_levels(
+                office_id=office, level_id_mask=level_id_mask, page=cursor
+            )
+        payload = data.json if hasattr(data, "json") else data
+        page_rows = _level_entries(payload)
+        # A non-record element is an upstream anomaly like a missing collection: refuse
+        # the whole listing before it is cached (or reaches `level_id_of`).
+        if page_rows is None or not all(isinstance(r, dict) for r in page_rows):
+            raise empty_collection_error(
+                endpoint="/levels", operation="levels listing", field="office_id", value=office
+            )
+        rows.extend(page_rows)
+        meta = payload if isinstance(payload, dict) else {}
+        present, page_total = _page_total(meta, office)
+        if page_no == 0:
+            total = page_total
+        elif page_total != total:
+            raise _incomplete_listing_error(
+                office,
+                f"the upstream page total changed from {total} to "
+                f"{page_total if present else 'absent'} between pages",
+                temporary=True,
+            )
+        nxt = meta.get("next-page")
+        if nxt is None:
+            if total is not None and len(rows) != total:
+                raise _incomplete_listing_error(
+                    office,
+                    f"received {len(rows)} levels but the upstream total is {total}",
+                    temporary=True,
+                )
+            return rows
+        if not isinstance(nxt, str) or not nxt:
+            raise _incomplete_listing_error(
+                office, f"the upstream next-page cursor is malformed ({nxt!r})", temporary=True
+            )
+        if nxt in seen or nxt == cursor:
+            raise _incomplete_listing_error(
+                office, "the upstream page cursor repeated", temporary=True
+            )
+        seen.add(nxt)
+        cursor = nxt
+    raise _incomplete_listing_error(
+        office,
+        f"more than {MAX_LEVEL_PAGES} pages ({len(rows)} levels so far)",
+        temporary=False,
+    )
 
 
 def resolve_applicable_level(

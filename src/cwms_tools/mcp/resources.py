@@ -298,16 +298,21 @@ def capability_contract_payload() -> dict[str, Any]:
                 "`thresholds_unresolved` lists `{level_id, reason}` for the rest. "
                 "`no_levels`: the listing succeeded, nothing resolved and no read failed "
                 "upstream; retrying will not change it. `lookup_failed`: the listing "
-                "failed, or nothing resolved and at least one read failed (even beside "
+                "failed or was incomplete (never cached; unlike `partial`, no level was "
+                "evaluated), or nothing resolved and at least one read failed (even beside "
                 "non-numeric levels); `level_lookup_temporary` (and `temporary` on each "
                 "`fetch_failed` entry) says whether a retry may help (true) or the "
                 "failure is permanent, e.g. a 404 (false)."
             ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "
-                "the levels lookup keeps running in the background and the levels "
-                "listing is cached for about 24 h, so a later `with_status` call "
-                "often classifies. A one-shot CLI process exits and does not keep it."
+                "the levels lookup keeps running in the background and, on successful "
+                "completion, the complete levels listing is cached for about 24 h, so "
+                "a later `with_status` call often classifies. An incomplete listing "
+                "(a failed later page, a repeated or malformed cursor, an exhausted "
+                "page budget, a `total` mismatch) is never cached and gives "
+                "`lookup_failed`, not `timed_out`. A one-shot CLI process exits and "
+                "does not keep the lookup."
             ),
             "resources": (
                 "resources/read failures surface as JSON-RPC errors carrying the "
