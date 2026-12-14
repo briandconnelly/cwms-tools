@@ -10,6 +10,7 @@ from cwms_tools.cli.exit_codes import from_error_code
 from cwms_tools.cli.render import (
     attach_ghost_office_spec_repair,
     attach_repair_intent,
+    command_error_boundary,
     emit,
     emit_error,
     emit_model,
@@ -18,7 +19,7 @@ from cwms_tools.cli.render import (
 )
 from cwms_tools.core import deadline, shaping, timeutil, values
 from cwms_tools.core._compact import surface_payload
-from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, unexpected_wrapper_error
 from cwms_tools.core.models import (
     Detail,
     HistoryResponse,
@@ -57,6 +58,7 @@ def _parse_id(spec: str) -> tuple[str, str, str]:
 
 
 @app.command("get")
+@command_error_boundary
 def get(
     id_specs: Annotated[
         list[str],
@@ -204,6 +206,13 @@ def get(
             results.append({"id": spec, "ok": False, "error": err.envelope.model_dump(mode="json")})
             failed_count += 1
             last_exit_code = from_error_code(err.envelope.code)
+        except (typer.Exit, typer.Abort, typer.BadParameter, BrokenPipeError):
+            raise
+        except Exception:
+            envelope = unexpected_wrapper_error().envelope
+            results.append({"id": spec, "ok": False, "error": envelope.model_dump(mode="json")})
+            failed_count += 1
+            last_exit_code = from_error_code(envelope.code)
 
     partial = failed_count > 0
     output = {
@@ -217,6 +226,7 @@ def get(
 
 
 @app.command("history")
+@command_error_boundary
 def history(
     id_spec: Annotated[
         str,
@@ -349,6 +359,7 @@ def history(
 
 
 @app.command("profile")
+@command_error_boundary
 def profile(
     id_spec: Annotated[
         str,

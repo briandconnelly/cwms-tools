@@ -16,9 +16,10 @@ import cwms
 import pytest
 import responses
 
-from cwms_tools.core import session
+from cwms_tools.core import places, publishers_index, session, values
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import ErrorCode
+from cwms_tools.mcp import server as server_module
 from cwms_tools.mcp.resources import TOOL_ERROR_CODES
 from cwms_tools.mcp.server import build_server
 
@@ -220,6 +221,32 @@ ARMED[("cwms_publishers_for_parameter", "invalid_field")] = _arm_directory
 DEADLINE_ONLY: set[tuple[str, str]] = {("cwms_list_offices", "upstream_error")}
 
 
+_INTERNAL_PRODUCERS = {
+    "cwms_search_places": (places, "search_places"),
+    "cwms_describe_place": (places, "describe_place"),
+    "cwms_list_parameters": (places, "list_parameters"),
+    "cwms_browse_region": (places, "browse_region"),
+    "cwms_get_value": (values, "get_value"),
+    "cwms_get_history": (values, "get_history"),
+    "cwms_get_profile": (values, "get_profile"),
+    "cwms_publishers_for_parameter": (publishers_index, "publishers_for_parameter"),
+    "cwms_get_overview_section": (server_module, "overview_section_payload"),
+    "cwms_list_offices": (server_module, "offices_payload"),
+}
+_INTERNAL_ARGS = {
+    **GOOD_ARGS,
+    "cwms_publishers_for_parameter": {"parameter": "Elev"},
+    "cwms_get_overview_section": {"section_id": "fixture"},
+    "cwms_list_offices": {},
+}
+for _tool in _INTERNAL_PRODUCERS:
+    PROVOCATIONS[(_tool, "wrapper_bug")] = (_INTERNAL_ARGS[_tool], None)
+
+
+def _internal_failure(*_args, **_kwargs):
+    raise RuntimeError("synthetic internal failure")
+
+
 def test_every_advertised_code_has_a_provocation() -> None:
     advertised = {(tool, code) for tool, codes in TOOL_ERROR_CODES.items() for code in codes}
     advertised -= DEADLINE_ONLY
@@ -238,9 +265,12 @@ def test_advertised_codes_subset_of_enum() -> None:
 
 @pytest.mark.parametrize(("tool", "code"), sorted(PROVOCATIONS))
 def test_provocation_returns_advertised_code(
-    configured, validating_directory, tool: str, code: str
+    configured, validating_directory, monkeypatch: pytest.MonkeyPatch, tool: str, code: str
 ) -> None:
     args, status = PROVOCATIONS[(tool, code)]
+    if code == "wrapper_bug":
+        module, attr = _INTERNAL_PRODUCERS[tool]
+        monkeypatch.setattr(module, attr, _internal_failure)
     server = build_server()
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
         if (tool, code) in ARMED:

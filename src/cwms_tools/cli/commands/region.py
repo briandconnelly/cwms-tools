@@ -8,6 +8,7 @@ import typer
 
 from cwms_tools.cli.render import (
     attach_ghost_office_repair,
+    command_error_boundary,
     emit_error,
     emit_model,
     localize_repair,
@@ -28,6 +29,7 @@ app = typer.Typer(
 
 
 @app.command("browse")
+@command_error_boundary
 def browse(
     office: Annotated[
         str,

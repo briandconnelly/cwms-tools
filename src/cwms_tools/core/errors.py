@@ -50,7 +50,7 @@ _EXIT_CODE_MAP: dict[ErrorCode, int] = {
     ErrorCode.INVALID_FIELD: 2,
     ErrorCode.RATE_LIMITED: 6,
     ErrorCode.UPSTREAM_ERROR: 9,
-    ErrorCode.WRAPPER_BUG: 11,  # reserved (RESERVED_ERROR_CODES); keeps exit-code contract stable
+    ErrorCode.WRAPPER_BUG: 11,
 }
 
 
@@ -332,6 +332,13 @@ class CwmsToolsError(Exception):
             ),
         )
         return cls(envelope, repair_intent=repair_intent)
+
+
+def unexpected_wrapper_error() -> CwmsToolsError:
+    """Represent an internal failure without exposing its details."""
+    return CwmsToolsError.of(
+        ErrorCode.WRAPPER_BUG, "cwms-tools could not complete the request due to an internal error."
+    )
 
 
 __all__ = [

@@ -16,6 +16,7 @@ from cwms_tools.cli.render import (
     attach_ghost_office_repair,
     attach_ghost_office_spec_repair,
     attach_repair_intent,
+    command_error_boundary,
     emit_error,
     emit_model,
     localize_repair,
@@ -58,6 +59,7 @@ def _parse_office_slash_name(spec: str) -> tuple[str, str]:
 
 
 @app.command("search")
+@command_error_boundary
 def search(
     query: Annotated[
         str,
@@ -242,6 +244,7 @@ def search(
 
 
 @app.command("describe")
+@command_error_boundary
 def describe(
     spec: Annotated[
         str,
@@ -325,6 +328,7 @@ def describe(
 
 
 @app.command("parameters")
+@command_error_boundary
 def parameters(
     spec: Annotated[
         str,

@@ -46,11 +46,8 @@ TOOL_INVENTORY: list[str] = [
 #: yet. Advertised separately so agents don't write dead branches. Moving a
 #: code from reserved to live is additive; it lands in a tool's
 #: TOOL_ERROR_CODES entry when wired.
-# wrapper_bug has no MCP emission path: failures on the issue-286 seasonal-level bypass
-# are classified as ordinary upstream failures (tagged `source.workaround`) (#153).
-# The CLI emits it when a producer payload fails its response model (#158).
 # ghost_location left the reserved list in 0.9.0: the value tools emit it (#96).
-RESERVED_ERROR_CODES: list[str] = ["publisher_unavailable", "wrapper_bug"]
+RESERVED_ERROR_CODES: list[str] = ["publisher_unavailable"]
 
 #: Per-tool error catalog. The codes each tool can return as `error.code`, so an
 #: agent can branch per tool instead of against the global enum. Curated from the
@@ -130,6 +127,10 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     # deadline (executor queue past its budget, #220), reported as upstream_error.
     "cwms_list_offices": ["upstream_error"],
 }
+
+# Every tool uses the same internal-error boundary.
+for _codes in TOOL_ERROR_CODES.values():
+    _codes.append("wrapper_bug")
 
 #: Per-tool latency class (local | cached | network | slow). `slow` flags paths
 #: that routinely exceed ~1s: the levels-classified value path and the
@@ -324,9 +325,8 @@ def capability_contract_payload() -> dict[str, Any]:
             ),
             "code_lists": (
                 "error_codes lists codes an MCP tool can emit today; error_codes_reserved "
-                "are codes with no MCP emission path yet (the CLI may still emit one, e.g. "
-                "wrapper_bug for a response-model validation failure; see `cwms-tools "
-                "schema`); tool_error_codes maps each tool to the subset it can return."
+                "are codes with no MCP emission path yet; tool_error_codes maps each tool to "
+                "the subset it can return."
             ),
         },
         "response_shape": (

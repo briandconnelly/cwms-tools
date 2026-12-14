@@ -130,6 +130,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cwms-tools mcp serve` over stdio and streamable HTTP, and that the opt-out does
   not reach other FastMCP servers in the process.
 
+### Fixed
+
+- CLI data commands and MCP tools now report unexpected internal failures as
+  structured `wrapper_bug` errors without including exception details. A failed
+  item in `value get` does not prevent the remaining items from running.
+
 ## [0.11.0] - 2026-12-13
 
 ### Changed
