@@ -39,7 +39,7 @@ def _fanout_budget() -> int:
 
 
 def _normalize_office_arg(office: str | list[str] | None) -> list[str] | None:
-    """Return the explicit office list, or None to mean "use cached scope"."""
+    """Return the explicit office list, or None to mean "use the implicit scope"."""
     if office is None:
         return None
     if isinstance(office, str):
@@ -101,8 +101,13 @@ def search_places(
     `office`: a single office code, an explicit list of office codes, or
     `None` to use the cached scope. `None` fans out only across offices
     whose unfiltered locations catalog is already cached this session;
-    unbounded discovery is intentionally avoided. Pass an explicit list to
-    widen. New (uncached) offices in the list are capped per call by
+    unbounded discovery is intentionally avoided. When no curated office is
+    cached and `query` is not blank, `None` instead seeds the scope from the
+    whole curated list (`offices.discovery_office_candidates()`, #231): the
+    budget takes the first batch, the rest are reported as budget skips, and
+    the continuation is the one that explicit list would get (never
+    `cached_scope_incomplete`); `office` is still echoed as `None`. Pass an
+    explicit list to widen. New (uncached) offices in the list are capped per call by
     `_fanout_budget()`; offices not fetched are listed under
     `offices_skipped_for_budget` — re-call with those offices in `office`
     to widen. This is the signal for *scope* incompleteness (offices never
@@ -110,7 +115,8 @@ def search_places(
     describe *row* completeness within the offices that WERE searched):
     `truncated: false` never implies every requested office was searched —
     check `offices_skipped_for_budget` for that. When the resolved scope is
-    empty (a bare-name search with no cached offices), the response carries
+    empty (a blank-`query` search with no cached offices, which reads whole
+    office catalogs and so never starts discovery), the response carries
     a top-level `repair_hint` (`next_step` `no_offices_in_scope`): a ready-to-use
     retry call naming the curated data-bearing office list (priority order)
     under `repair_hint.arguments.office`. Separately, whenever any office was
@@ -198,8 +204,12 @@ def search_places(
         partial_reasons,
         asked_single,
         office_echo,
+        cold_discovery,
     ) = _resolve_scope(
         office=office if state_code is None else offices.offices_for_state(state_code),
+        # A blank query skips the name filter and reads whole office catalogs,
+        # so it never starts discovery on its own (#231).
+        discover=bool(query.strip()),
         cursor=cursor,
         limit=limit,
         req=req,
@@ -308,7 +318,11 @@ def search_places(
     extra_reasons, repair_hint = _continuation(
         query,
         parameter,
-        implicit_scope=office is None and state_code is None and decoded is None,
+        # A cold discovery scope came from the curated list, not the cache, so
+        # it continues like the explicit list the old empty-scope hint named.
+        implicit_scope=(
+            office is None and state_code is None and decoded is None and not cold_discovery
+        ),
         offices_searched=offices_searched,
         offices_skipped=offices_skipped,
         temporary_errored=temporary_errored,
@@ -419,8 +433,10 @@ def _continuation(
 ) -> tuple[list[str], dict[str, Any] | None]:
     """Decide the continuation `partial_reasons` and `repair_hint` for a search.
 
-    `implicit_scope` is true when the caller omitted `office` on a fresh search
-    (no cursor). `actionable` is `_has_actionable_match` over every match: an
+    `implicit_scope` is true when a fresh search (no cursor) omitted `office` and
+    `state` and its scope came from the cache; a cold discovery scope seeded from
+    the curated list (#231) is not implicit and continues like an explicit list.
+    `actionable` is `_has_actionable_match` over every match: an
     implicit search whose matches are all barren still widens (#187). Hints
     apply to that case, and — for the budget hint — to any fresh search; an
     explicit empty list is a deliberate "search nothing" and is never widened.
@@ -550,7 +566,8 @@ def _empty_scope_repair_hint(query: str, parameter: str | None) -> dict[str, Any
     return {
         "next_step": "no_offices_in_scope",
         "message": (
-            "No office catalog is cached yet, so nothing was searched. Retry with "
+            "No office catalog is cached yet and a blank query does not start discovery, "
+            "so nothing was searched. Retry with a name, or with "
             "`office` set to this curated list (priority order; the budget takes the "
             "first few per call) and keep following `repair_hint` while one is present "
             "(one whose `next_step` is `match_found_offices_skipped` is optional); the chain "
@@ -564,21 +581,26 @@ def _empty_scope_repair_hint(query: str, parameter: str | None) -> dict[str, Any
 def _resolve_scope(
     *,
     office: str | list[str] | None,
+    discover: bool,
     cursor: str | None,
     limit: int | None,
     req: str,
     use_cache: bool,
 ) -> tuple[
-    dict[str, Any] | None, int, list[str], list[str], list[str], bool, str | list[str] | None
+    dict[str, Any] | None, int, list[str], list[str], list[str], bool, str | list[str] | None, bool
 ]:
     """Resolve the office set to search, honoring a continuation cursor.
 
     Returns `(decoded_cursor, offset, offices_searched, offices_skipped,
-    partial_reasons, asked_single, office_echo)`; `office_echo` is the canonical
+    partial_reasons, asked_single, office_echo, cold_discovery)`; `office_echo` is the canonical
     requested scope (single code for a string, deduplicated list for a list,
     `None` when omitted; on the cursor path, the cursor's locked offices); `asked_single` is
     true when the caller asked for exactly one (canonical) office, so a failure there re-raises
-    instead of degrading to a partial (#163). On the cursor path the office set is bounded to the
+    instead of degrading to a partial (#163). `cold_discovery` is true when a fresh search
+    omitted `office`, no curated office's locations catalog was cached, and `discover` allowed
+    seeding the scope from the whole curated list (#231): `_run_fanout` then takes the first
+    budgeted batch and reports the rest as skipped, exactly as for that explicit list. On the
+    cursor path the office set is bounded to the
     cursor's locked list — a forged cursor cannot WIDEN the fan-out beyond
     what `coerce_offices` structurally allows (at most `MAX_CURSOR_OFFICES`
     entries) — but that list is then re-run through `_run_fanout` (#72), the
@@ -600,8 +622,12 @@ def _resolve_scope(
     """
     if cursor is None:
         requested = _normalize_office_arg(office)
+        cold_discovery = False
         if requested is None:
             requested = offices.cached_offices_for_locations()
+            if not requested and discover:
+                requested = offices.discovery_office_candidates()
+                cold_discovery = True
         explicit_empty = office is not None and not requested
         requested, invalid_reasons = _validate_offices(requested)
         asked_single = len(requested) + len(invalid_reasons) == 1
@@ -623,6 +649,7 @@ def _resolve_scope(
             [*invalid_reasons, *partial_reasons],
             asked_single,
             office_echo,
+            cold_discovery,
         )
 
     if limit is None:
@@ -657,6 +684,7 @@ def _resolve_scope(
         partial_reasons,
         len(offices_searched) == 1,
         _cursor_office_echo(office, locked_offices),
+        False,
     )
 
 
@@ -732,8 +760,8 @@ def _run_fanout(
         reasons.append(
             "no_offices_in_scope: explicit empty office list; nothing was searched"
             if explicit_empty
-            else "no_offices_in_scope: no office catalog is cached yet; follow `repair_hint` "
-            "or pass `office` explicitly"
+            else "no_offices_in_scope: no office catalog is cached yet and a blank query "
+            "does not start discovery; follow `repair_hint` or pass `office` explicitly"
         )
     if skipped:
         reasons.append(

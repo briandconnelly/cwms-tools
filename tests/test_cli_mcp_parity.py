@@ -588,6 +588,33 @@ def test_search_places_budget_repair_hint_parity_real_producer(
 
 
 @pytest.mark.parametrize("detail", ["summary", "full"])
+@pytest.mark.parametrize("hit", [True, False])
+def test_search_places_cold_discovery_parity_real_producer(
+    detail: str, hit: bool, configured, monkeypatch
+) -> None:
+    """#231: a bare search on a cold cache seeds the same curated batch and the
+    same continuation on both surfaces, with or without a match. The stubbed
+    producer never writes the cache, so each surface starts cold."""
+    if hit:
+        _stub_catalog(monkeypatch)
+    else:
+        monkeypatch.setattr(places.catalog, "enrich_locations", lambda office, **_: [])
+    monkeypatch.setattr(places, "_fanout_budget", lambda: 2)
+    cli_data = _cli_data(SEARCH, ["place", "search", "FOSS", "--detail", detail])
+    mcp_data = _mcp_data("cwms_search_places", {"query": "FOSS", "detail": detail})
+    assert cli_data == mcp_data
+    assert "office" not in cli_data
+    assert cli_data["offices_searched"] == ["NWDM", "NWDP"]
+    assert bool(cli_data["results"]) is hit
+    hint = cli_data["repair_hint"]
+    assert hint["next_step"] == (
+        "match_found_offices_skipped" if hit else "offices_skipped_for_budget"
+    )
+    assert hint["arguments"]["office"][:2] == ["SWT", "MVS"]
+    assert "NWDM" not in hint["arguments"]["office"]
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
 def test_search_places_state_parity_real_producer(detail: str, configured, monkeypatch) -> None:
     """#188: `state` resolves the same office scope, echo and continuation on
     both surfaces."""

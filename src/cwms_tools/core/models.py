@@ -315,7 +315,8 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
     repair_hint: SearchRepairHint | None = Field(
         default=None,
         description=(
-            "Search incomplete. `next_step` (enum order): none searched; offices skipped "
+            "Search incomplete. `next_step` (enum order): none searched (blank query, "
+            "cold cache); offices skipped "
             "for budget (`arguments.office`: those, then, if `office` omitted, unsearched "
             "curated offices); only cached offices searched, no data match; budget skip "
             "after a data match. Re-call with `arguments`; continue unless "
