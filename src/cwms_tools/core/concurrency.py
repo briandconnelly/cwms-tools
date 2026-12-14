@@ -28,16 +28,18 @@ import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from cwms_tools.core import deadline
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Iterable
 
 _DEFAULT_WORKERS = 8
 T = TypeVar("T")
+I = TypeVar("I")  # noqa: E741 - item type, paired with T
 
 
 def max_workers() -> int:
@@ -195,6 +197,184 @@ def run_bounded(fn: Callable[..., T], /, *args: object, **kwargs: object) -> T:
         raise deadline.exceeded_error() from None
 
 
+@dataclass(frozen=True, slots=True)
+class TaskResult(Generic[T]):
+    """Outcome of one `map_bounded` item: a `value`, or the `error` it raised."""
+
+    value: T | None = None
+    error: BaseException | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    def unwrap(self) -> T:
+        """Return the value, or re-raise the captured exception (original traceback)."""
+        if self.error is not None:
+            raise self.error
+        return cast("T", self.value)
+
+
+def _run_task(fn: Callable[[I], T], item: I, ctx: contextvars.Context) -> TaskResult[T]:
+    """Run one item in its own context copy; the deadline is checked before it starts.
+
+    Only `Exception` is captured per item; process-control exceptions
+    (`KeyboardInterrupt`, `SystemExit`, ...) propagate to `_Call.drain`.
+    """
+
+    def checked() -> T:
+        deadline.check()
+        return fn(item)
+
+    try:
+        return TaskResult(value=ctx.run(checked))
+    except Exception as exc:
+        return TaskResult(error=exc)
+
+
+class _Call:
+    """Per-call shared state. Queued helper closures hold only this object, and the
+    caller `close()`s it when the call ends, so a helper that starts late finds nothing
+    and the (possibly large) work, results and captured tracebacks are not retained."""
+
+    def __init__(self, fn: Callable[[Any], Any], work: list[Any], ctxs: list[contextvars.Context]):
+        self.fn: Callable[[Any], Any] | None = fn
+        self.work: list[Any] | None = work
+        self.ctxs: list[contextvars.Context] | None = ctxs
+        self.results: list[TaskResult[Any] | None] | None = [None] * len(work)
+        self.n = len(work)
+        self.cursor = 0
+        self.running = 0
+        self.fatal: BaseException | None = None
+        self.closed = False
+        self.cond = threading.Condition()
+
+    def drain(self) -> None:
+        """Claim and run items until none remain, the call is closed, or a fatal error."""
+        while True:
+            with self.cond:
+                if self.closed or self.fatal is not None or self.cursor >= self.n:
+                    return
+                i = self.cursor
+                self.cursor = i + 1
+                self.running += 1
+                assert self.fn is not None
+                assert self.work is not None
+                assert self.ctxs is not None
+                assert self.results is not None
+                fn, item, ctx, results = self.fn, self.work[i], self.ctxs[i], self.results
+            try:
+                outcome = _run_task(fn, item, ctx)
+            except BaseException as exc:
+                with self.cond:
+                    if not self.closed:
+                        self.fatal = self.fatal or exc
+                    self.running -= 1
+                    self.cond.notify_all()
+                return
+            results[i] = outcome
+            with self.cond:
+                self.running -= 1
+                self.cond.notify_all()
+
+    def close(self) -> None:
+        with self.cond:
+            self.closed = True
+            self.fn = self.work = self.ctxs = self.results = None
+            self.fatal = None
+
+
+def _await_running(call: _Call) -> None:
+    """Block until no claimed item is still running.
+
+    An interrupt (e.g. SIGINT -> KeyboardInterrupt in the main thread) landing in this
+    wait is recorded as the call's fatal error, which stops further claims, and the wait
+    resumes so running items finish before `map_bounded` re-raises. A second interrupt
+    abandons the wait (so Ctrl-C twice is never ignored); helpers still running then
+    finish against their own references and record nothing on the closed call.
+    """
+    interrupts = 0
+    while True:
+        try:
+            with call.cond:
+                call.cond.wait_for(lambda: call.running == 0)
+            return
+        except BaseException as exc:
+            interrupts += 1
+            with call.cond:
+                call.fatal = call.fatal or exc
+            if interrupts >= 2:
+                return
+
+
+def map_bounded(
+    fn: Callable[[I], T],
+    items: Iterable[I],
+    *,
+    max_parallel: int | None = None,
+) -> list[TaskResult[T]]:
+    """Ordered, bounded, per-item-fallible parallel map: `[fn(i) for i in items]`.
+
+    Contract:
+    - Results are in input order whatever the completion order; one `TaskResult`
+      per item. An `Exception` in `fn` is captured on that item (`.error`) and never
+      aborts the others; the caller decides (`.unwrap()` re-raises).
+    - A non-`Exception` `BaseException` (`KeyboardInterrupt`, `SystemExit`, ...) is
+      never captured: no further items are claimed (by the caller or any helper), items
+      already running finish, and the first such exception is re-raised from
+      `map_bounded` itself, in the calling thread, whichever thread raised it. An
+      interrupt arriving while the caller waits for helper-claimed items is handled the
+      same way (claims stop, running items finish, then it is re-raised); a second
+      interrupt during that wait abandons it and re-raises immediately.
+    - Caller-runs: the calling thread drains the item queue itself, and up to
+      `max_parallel - 1` helper drains run on the shared executor (no new pool, so
+      process-wide concurrency stays bounded by `CWMS_TOOLS_WORKERS`). A helper only
+      ever executes `fn`; it never waits on anything scheduled in the pool, and the
+      caller only waits for items a helper is already running. So it is safe when
+      the caller is itself a pool worker, and with `CWMS_TOOLS_WORKERS=1` (no helpers
+      are scheduled; the map degrades to serial). A helper that never gets a thread
+      finds the call closed and exits; helpers not yet started are cancelled on return,
+      and queued helpers hold only a state object that is cleared on return, so no
+      items, results or tracebacks stay alive in the executor queue.
+    - `max_parallel` defaults to `fanout_budget()` (half the workers), leaving pool
+      capacity for other calls; it is also capped at `max_workers()`.
+    - Each item runs in its own `contextvars` copy taken in the calling thread, so
+      the per-call deadline travels with it and `ContextVar` writes inside `fn` stay
+      local (they do not merge back; return data instead).
+    - An item not yet started when the per-call deadline expires is not run: its
+      result is the deadline `upstream_error` envelope. Items already running
+      observe the deadline themselves (every upstream request is deadline-bounded).
+    - Upstream HTTP concurrency stays bounded by `upstream_slot()` (held in transport).
+    """
+    work = list(items)
+    n = len(work)
+    if n == 0:
+        return []
+    call = _Call(fn, work, [contextvars.copy_context() for _ in work])
+    del work
+    cap = min(max_parallel if max_parallel is not None else fanout_budget(), max_workers())
+    futures: list[Future[None]] = []
+    try:
+        for _ in range(min(n, max(1, cap)) - 1):
+            try:
+                futures.append(get_executor().submit(call.drain))
+            except RuntimeError:  # pool shut down: the caller drains everything
+                break
+        call.drain()
+        _await_running(call)
+        with call.cond:
+            fatal = call.fatal
+            results = call.results
+        if fatal is not None:
+            raise fatal
+        assert results is not None
+        return [r for r in results if r is not None]
+    finally:
+        for f in futures:
+            f.cancel()
+        call.close()
+
+
 def _reset_for_tests() -> None:
     """Test seam: drop any pool and reopen the module for use."""
     shutdown()
@@ -220,8 +400,10 @@ def shutdown(*, wait: bool = True) -> None:
 
 
 __all__ = [
+    "TaskResult",
     "fanout_budget",
     "get_executor",
+    "map_bounded",
     "max_workers",
     "run_bounded",
     "run_sync",
