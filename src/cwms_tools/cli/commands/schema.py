@@ -540,6 +540,12 @@ def _commands() -> list[dict[str, Any]]:
                 ),
                 _opt("--host", "string", default="127.0.0.1"),
                 _opt("--port", "integer", default=8765),
+                _opt(
+                    "--allowed-host",
+                    "string",
+                    repeatable=True,
+                    help="Host header the loopback HTTP server accepts (proxy/tunnel)",
+                ),
             ],
             "error_codes": _errs("usage_error"),
             "notes": "stdio transport reserves stdout for the JSON-RPC channel",
