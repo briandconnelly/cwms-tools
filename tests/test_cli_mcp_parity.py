@@ -26,16 +26,18 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
 import cwms
 import pytest
+import responses
 from typer.testing import CliRunner
 
 from cwms_tools.cli.app import app
 from cwms_tools.core import models as M
-from cwms_tools.core import places, publishers_index, session, values
+from cwms_tools.core import pagination, places, publishers_index, session, values
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.mcp.server import build_server
@@ -586,6 +588,33 @@ def test_search_places_budget_repair_hint_parity_real_producer(
 
 
 @pytest.mark.parametrize("detail", ["summary", "full"])
+@pytest.mark.parametrize("hit", [True, False])
+def test_search_places_cold_discovery_parity_real_producer(
+    detail: str, hit: bool, configured, monkeypatch
+) -> None:
+    """#231: a bare search on a cold cache seeds the same curated batch and the
+    same continuation on both surfaces, with or without a match. The stubbed
+    producer never writes the cache, so each surface starts cold."""
+    if hit:
+        _stub_catalog(monkeypatch)
+    else:
+        monkeypatch.setattr(places.catalog, "enrich_locations", lambda office, **_: [])
+    monkeypatch.setattr(places, "_fanout_budget", lambda: 2)
+    cli_data = _cli_data(SEARCH, ["place", "search", "FOSS", "--detail", detail])
+    mcp_data = _mcp_data("cwms_search_places", {"query": "FOSS", "detail": detail})
+    assert cli_data == mcp_data
+    assert "office" not in cli_data
+    assert cli_data["offices_searched"] == ["NWDM", "NWDP"]
+    assert bool(cli_data["results"]) is hit
+    hint = cli_data["repair_hint"]
+    assert hint["next_step"] == (
+        "match_found_offices_skipped" if hit else "offices_skipped_for_budget"
+    )
+    assert hint["arguments"]["office"][:2] == ["SWT", "MVS"]
+    assert "NWDM" not in hint["arguments"]["office"]
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
 def test_search_places_state_parity_real_producer(detail: str, configured, monkeypatch) -> None:
     """#188: `state` resolves the same office scope, echo and continuation on
     both surfaces."""
@@ -599,6 +628,93 @@ def test_search_places_state_parity_real_producer(detail: str, configured, monke
     assert cli_data["offices_searched"] == ["SWT"]
     assert cli_data["repair_hint"]["arguments"]["office"] == ["SWG", "SWF", "SPA"]
     assert "state" not in cli_data["repair_hint"]["arguments"]
+
+
+def test_browse_region_state_normalized_echo_parity_real_producer(configured, monkeypatch) -> None:
+    """#229: a lowercase `state` is echoed upper-cased and filters identically on both."""
+    _stub_catalog(monkeypatch)
+    cli_data = _cli_data(BROWSE_REGION, ["region", "browse", "--office", "SWT", "--state", "ok"])
+    mcp_data = _mcp_data("cwms_browse_region", {"office": "SWT", "state": "ok"})
+    assert cli_data == mcp_data
+    assert cli_data["state"] == "OK" and cli_data["total_count"] == 3
+
+
+def test_browse_region_cursor_parity_real_producer(configured, monkeypatch) -> None:
+    """#229: CLI and MCP mint the same cursor; it continues across surfaces and state case."""
+    _stub_catalog(monkeypatch)
+    base = ["region", "browse", "--office", "SWT", "--limit", "1"]
+    cli1 = _cli_data(BROWSE_REGION, [*base, "--state", "OK"])
+    mcp1 = _mcp_data("cwms_browse_region", {"office": "SWT", "state": "OK", "limit": 1})
+    assert cli1["next_cursor"] and cli1["next_cursor"] == mcp1["next_cursor"]
+    cursor = cli1["next_cursor"]
+    mcp2 = _mcp_data(
+        "cwms_browse_region", {"office": "SWT", "state": "ok", "limit": 1, "cursor": cursor}
+    )
+    cli2 = _cli_data(BROWSE_REGION, [*base, "--state", "ok", "--cursor", cursor])
+    assert cli2 == mcp2
+    assert mcp2["state"] == "OK" and mcp2["results"][0]["name"] != cli1["results"][0]["name"]
+
+
+def test_browse_region_legacy_cursor_parity_real_producer(configured, monkeypatch) -> None:
+    """#229: a cursor without `order` is rejected identically on both surfaces."""
+    _stub_catalog(monkeypatch)
+    legacy = pagination.encode_cursor(
+        {
+            "v": pagination.CURSOR_VERSION,
+            "kind": "browse_region",
+            "off": 1,
+            "req": places._browse_request_hash(office="SWT", bbox=None, state="OK", kind=None),
+            "total": 3,
+        }
+    )
+    result = runner.invoke(
+        app,
+        [
+            "region",
+            "browse",
+            "--office",
+            "SWT",
+            "--state",
+            "OK",
+            "--limit",
+            "1",
+            "--cursor",
+            legacy,
+        ],
+    )
+    assert result.exit_code == 2
+    cli_err = json.loads(result.stderr)["error"]
+    structured = asyncio.run(
+        build_server().call_tool(
+            "cwms_browse_region",
+            arguments={"office": "SWT", "state": "OK", "limit": 1, "cursor": legacy},
+        )
+    ).structured_content
+    mcp_err = _branch(structured)["error"]
+    assert cli_err["code"] == mcp_err["code"] == "invalid_cursor"
+    assert cli_err["message"] == mcp_err["message"]
+    assert cli_err["details"] == mcp_err["details"]
+
+
+def test_browse_region_invalid_state_parity_zero_upstream(configured, monkeypatch) -> None:
+    """#229: an unknown state is `invalid_field` on both surfaces, before any upstream call."""
+
+    def boom(*a, **k):
+        raise AssertionError("upstream called")
+
+    monkeypatch.setattr(places.catalog, "enrich_locations", boom)
+    monkeypatch.setattr(places.offices, "require_known_office", boom)
+    result = runner.invoke(app, ["region", "browse", "--office", "SWT", "--state", "ZZ"])
+    assert result.exit_code == 2
+    cli_err = json.loads(result.stderr)["error"]
+    server = build_server()
+    structured = asyncio.run(
+        server.call_tool("cwms_browse_region", arguments={"office": "SWT", "state": "ZZ"})
+    ).structured_content
+    mcp_err = _branch(structured)["error"]
+    assert cli_err["code"] == mcp_err["code"] == "invalid_field"
+    assert cli_err["details"]["field"] == mcp_err["details"]["field"] == "state"
+    assert cli_err["details"]["value"] == mcp_err["details"]["value"] == "ZZ"
 
 
 @pytest.mark.parametrize("detail", ["summary", "full"])
@@ -753,3 +869,101 @@ def test_search_places_parameter_suggestions_parity_real_producer(
     assert cli_data == mcp_data
     assert cli_data.get("parameter_suggestions") == suggestions
     assert ("parameter_suggestions" in cli_data) is (suggestions is not None)
+
+
+def _arm_paged_failing_listing(mocked) -> None:
+    """A real producer's inputs: observation OK, `/levels` page 1 fine, page 2 a 500."""
+    ts_ms = 1_779_040_800_000
+    mocked.add(
+        responses.GET,
+        f"{API_ROOT}catalog/TIMESERIES",
+        json={"entries": [{"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev"}]},
+        status=200,
+    )
+    mocked.add(
+        responses.GET,
+        re.compile(rf"{re.escape(API_ROOT)}timeseries.*"),
+        json={
+            "name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev",
+            "units": "ft",
+            "value-columns": [{"name": "date-time"}, {"name": "value"}, {"name": "quality-code"}],
+            "values": [[ts_ms, 1648.21, 0]],
+        },
+        status=200,
+    )
+    row = {
+        "location-level-id": "FOSS.Elev.Inst.0.Top of Flood",
+        "specified-level-id": "Top of Flood",
+        "level-date": "2000-01-01T00:00:00Z",
+    }
+    mocked.add(
+        responses.GET,
+        f"{API_ROOT}levels",
+        json={"levels": [row], "next-page": "C2", "total": 2},
+        status=200,
+    )
+    mocked.add(responses.GET, f"{API_ROOT}levels", status=500)
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_value_incomplete_paged_listing_agrees_on_both_surfaces(detail: str, configured) -> None:
+    """#226: a failing page two yields `lookup_failed` on the real producer, on both surfaces."""
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_paged_failing_listing(mocked)
+        cli = _cli_data(
+            VALUE, ["value", "get", "SWT/FOSS/Elev", "--with-status", "--detail", detail]
+        )
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_paged_failing_listing(mocked)
+        mcp = _mcp_data(
+            "cwms_get_value",
+            {
+                "office": "SWT",
+                "name": "FOSS",
+                "parameter": "Elev",
+                "with_status": True,
+                "detail": detail,
+            },
+        )
+    for data in (cli, mcp):
+        assert data["value"] == 1648.21
+        assert data["level_lookup_status"] == "lookup_failed"
+        assert data["status_class"] == "unknown"
+        assert data["thresholds_active"] == []
+        assert data["level_lookup_temporary"] is True  # a failed page is an upstream anomaly
+        # The listing failed as a whole: no level was read, none is reported "unresolved".
+        assert data.get("thresholds_unresolved", []) == []
+    assert cli == mcp
+
+
+@pytest.mark.parametrize("parameter", [None, "Temp-Water"])
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_search_places_sibling_lookup_failure_parity_real_producer(
+    detail: str, parameter: str | None, configured, monkeypatch
+) -> None:
+    """#224: a failed whole-office sibling read gives the same partial payload on
+    both surfaces, with the exact reason and no non-match count for the row."""
+    rows = copy.deepcopy(_KIND_ROWS)
+    barren = [r for r in rows if r["name"] == "CHOU-Lock"]
+
+    def fake(office, *, like=None, use_cache=True, **_):
+        if like is None:
+            raise RuntimeError("secret CDA detail")
+        return copy.deepcopy(barren)
+
+    monkeypatch.setattr(places.catalog, "enrich_locations", fake)
+    cli_args = ["place", "search", "CHOU", "-o", "SWT", "--detail", detail]
+    mcp_args: dict[str, Any] = {"query": "CHOU", "office": "SWT", "detail": detail}
+    if parameter:
+        cli_args += ["--parameter", parameter]
+        mcp_args["parameter"] = parameter
+    cli_data = _cli_data(SEARCH, cli_args)
+    mcp_data = _mcp_data("cwms_search_places", mcp_args)
+    assert cli_data == mcp_data
+    assert cli_data["partial"] is True
+    assert cli_data["partial_reasons"] == [
+        "SWT: sibling_lookup_failed (internal_error: RuntimeError)"
+    ]
+    if parameter:
+        assert cli_data["nearby_non_matching_count"] == 0
+    assert "secret" not in json.dumps(cli_data)

@@ -39,7 +39,7 @@ def _fanout_budget() -> int:
 
 
 def _normalize_office_arg(office: str | list[str] | None) -> list[str] | None:
-    """Return the explicit office list, or None to mean "use cached scope"."""
+    """Return the explicit office list, or None to mean "use the implicit scope"."""
     if office is None:
         return None
     if isinstance(office, str):
@@ -68,6 +68,14 @@ def _normalize_state_arg(state: str | None, *, office: str | list[str] | None) -
             value=state,
             reason="`state` selects the offices to search; drop one of the two.",
         )
+    return _validate_state_code(state)
+
+
+def _validate_state_code(state: str) -> str:
+    """Upper-cased two-letter state code; an unknown or blank code is `invalid_field`.
+
+    Shared by search (`_normalize_state_arg`, which adds office exclusivity) and
+    browse (#229, where `state` is a row filter that combines with `office`)."""
     offices.offices_for_state(state)  # raises invalid_field for an unknown code
     return state.strip().upper()
 
@@ -93,8 +101,13 @@ def search_places(
     `office`: a single office code, an explicit list of office codes, or
     `None` to use the cached scope. `None` fans out only across offices
     whose unfiltered locations catalog is already cached this session;
-    unbounded discovery is intentionally avoided. Pass an explicit list to
-    widen. New (uncached) offices in the list are capped per call by
+    unbounded discovery is intentionally avoided. When no curated office is
+    cached and `query` is not blank, `None` instead seeds the scope from the
+    whole curated list (`offices.discovery_office_candidates()`, #231): the
+    budget takes the first batch, the rest are reported as budget skips, and
+    the continuation is the one that explicit list would get (never
+    `cached_scope_incomplete`); `office` is still echoed as `None`. Pass an
+    explicit list to widen. New (uncached) offices in the list are capped per call by
     `_fanout_budget()`; offices not fetched are listed under
     `offices_skipped_for_budget` — re-call with those offices in `office`
     to widen. This is the signal for *scope* incompleteness (offices never
@@ -102,7 +115,8 @@ def search_places(
     describe *row* completeness within the offices that WERE searched):
     `truncated: false` never implies every requested office was searched —
     check `offices_skipped_for_budget` for that. When the resolved scope is
-    empty (a bare-name search with no cached offices), the response carries
+    empty (a blank-`query` search with no cached offices, which reads whole
+    office catalogs and so never starts discovery), the response carries
     a top-level `repair_hint` (`next_step` `no_offices_in_scope`): a ready-to-use
     retry call naming the curated data-bearing office list (priority order)
     under `repair_hint.arguments.office`. Separately, whenever any office was
@@ -144,6 +158,14 @@ def search_places(
     response adds `parameter_suggestions`: similar published codes, advisory
     only (#97). It changes neither `repair_hint`, `scope_note` nor `partial`:
     the code may still be published in an office a later hop searches.
+    `nearby_non_matching_count` counts confirmed non-matches only (#224): when
+    the whole-office read used for sibling discovery fails, that office is
+    reported once as `"<office>: sibling_lookup_failed (<code>)"` in
+    `partial_reasons` (`<code>` is the ErrorCode value, or
+    `internal_error: <ExcType>` for an unexpected error, never its message) with
+    `partial: true`, on the `parameter` path and the no-parameter `data_at`
+    path alike; unresolved barren rows there can be absent from both `results`
+    and the count.
 
     `limit` caps the number of results returned (default 50). Broad
     searches can return hundreds of rows on a big office; the cap
@@ -182,8 +204,12 @@ def search_places(
         partial_reasons,
         asked_single,
         office_echo,
+        cold_discovery,
     ) = _resolve_scope(
         office=office if state_code is None else offices.offices_for_state(state_code),
+        # A blank query skips the name filter and reads whole office catalogs,
+        # so it never starts discovery on its own (#231).
+        discover=bool(query.strip()),
         cursor=cursor,
         limit=limit,
         req=req,
@@ -201,11 +227,17 @@ def search_places(
     partial_reasons.extend(gather_reasons)
     partial_reasons.extend(_enrichment_reasons(gathered))
     observed: dict[str, set[str]] = {}
+    sibling_failures: dict[str, str] = {}
     enriched, filtered_out = _apply_parameter_filter(
         gathered,
         parameter,
         use_cache=use_cache,
         observed=observed,
+        failed=sibling_failures,
+    )
+    partial_reasons.extend(
+        f"{office_id}: sibling_lookup_failed ({cause})"
+        for office_id, cause in sibling_failures.items()
     )
     enriched.sort(key=lambda r: (-r["parameter_count"], r["office_id"], r["name"]))
     total_count = len(enriched)
@@ -286,7 +318,11 @@ def search_places(
     extra_reasons, repair_hint = _continuation(
         query,
         parameter,
-        implicit_scope=office is None and state_code is None and decoded is None,
+        # A cold discovery scope came from the curated list, not the cache, so
+        # it continues like the explicit list the old empty-scope hint named.
+        implicit_scope=(
+            office is None and state_code is None and decoded is None and not cold_discovery
+        ),
         offices_searched=offices_searched,
         offices_skipped=offices_skipped,
         temporary_errored=temporary_errored,
@@ -371,8 +407,11 @@ _SCOPE_NOTE: dict[str, str] = {
     "reason": "searched_offices_only",
     "message": (
         "No match with data was returned for this query (and `parameter`, when "
-        "set) from this call's `offices_searched`; an office named in "
-        "`partial_reasons` failed and was not actually searched. Other CWMS "
+        "set) from this call's `offices_searched`. An office whose `partial_reasons` "
+        "entry reports a failed search was not actually searched; a "
+        "`sibling_lookup_failed` entry means the office was searched but its "
+        "co-located siblings could not be checked, so data may sit beside a "
+        "returned record. Other CWMS "
         "offices were not searched, so this does not show the place is absent "
         "from CWMS; keep results from earlier `repair_hint` hops. To widen, pass "
         "`office` explicitly: valid codes and region hints are at "
@@ -394,8 +433,10 @@ def _continuation(
 ) -> tuple[list[str], dict[str, Any] | None]:
     """Decide the continuation `partial_reasons` and `repair_hint` for a search.
 
-    `implicit_scope` is true when the caller omitted `office` on a fresh search
-    (no cursor). `actionable` is `_has_actionable_match` over every match: an
+    `implicit_scope` is true when a fresh search (no cursor) omitted `office` and
+    `state` and its scope came from the cache; a cold discovery scope seeded from
+    the curated list (#231) is not implicit and continues like an explicit list.
+    `actionable` is `_has_actionable_match` over every match: an
     implicit search whose matches are all barren still widens (#187). Hints
     apply to that case, and — for the budget hint — to any fresh search; an
     explicit empty list is a deliberate "search nothing" and is never widened.
@@ -525,7 +566,8 @@ def _empty_scope_repair_hint(query: str, parameter: str | None) -> dict[str, Any
     return {
         "next_step": "no_offices_in_scope",
         "message": (
-            "No office catalog is cached yet, so nothing was searched. Retry with "
+            "No office catalog is cached yet and a blank query does not start discovery, "
+            "so nothing was searched. Retry with a name, or with "
             "`office` set to this curated list (priority order; the budget takes the "
             "first few per call) and keep following `repair_hint` while one is present "
             "(one whose `next_step` is `match_found_offices_skipped` is optional); the chain "
@@ -539,21 +581,26 @@ def _empty_scope_repair_hint(query: str, parameter: str | None) -> dict[str, Any
 def _resolve_scope(
     *,
     office: str | list[str] | None,
+    discover: bool,
     cursor: str | None,
     limit: int | None,
     req: str,
     use_cache: bool,
 ) -> tuple[
-    dict[str, Any] | None, int, list[str], list[str], list[str], bool, str | list[str] | None
+    dict[str, Any] | None, int, list[str], list[str], list[str], bool, str | list[str] | None, bool
 ]:
     """Resolve the office set to search, honoring a continuation cursor.
 
     Returns `(decoded_cursor, offset, offices_searched, offices_skipped,
-    partial_reasons, asked_single, office_echo)`; `office_echo` is the canonical
+    partial_reasons, asked_single, office_echo, cold_discovery)`; `office_echo` is the canonical
     requested scope (single code for a string, deduplicated list for a list,
     `None` when omitted; on the cursor path, the cursor's locked offices); `asked_single` is
     true when the caller asked for exactly one (canonical) office, so a failure there re-raises
-    instead of degrading to a partial (#163). On the cursor path the office set is bounded to the
+    instead of degrading to a partial (#163). `cold_discovery` is true when a fresh search
+    omitted `office`, no curated office's locations catalog was cached, and `discover` allowed
+    seeding the scope from the whole curated list (#231): `_run_fanout` then takes the first
+    budgeted batch and reports the rest as skipped, exactly as for that explicit list. On the
+    cursor path the office set is bounded to the
     cursor's locked list — a forged cursor cannot WIDEN the fan-out beyond
     what `coerce_offices` structurally allows (at most `MAX_CURSOR_OFFICES`
     entries) — but that list is then re-run through `_run_fanout` (#72), the
@@ -575,8 +622,12 @@ def _resolve_scope(
     """
     if cursor is None:
         requested = _normalize_office_arg(office)
+        cold_discovery = False
         if requested is None:
             requested = offices.cached_offices_for_locations()
+            if not requested and discover:
+                requested = offices.discovery_office_candidates()
+                cold_discovery = True
         explicit_empty = office is not None and not requested
         requested, invalid_reasons = _validate_offices(requested)
         asked_single = len(requested) + len(invalid_reasons) == 1
@@ -598,6 +649,7 @@ def _resolve_scope(
             [*invalid_reasons, *partial_reasons],
             asked_single,
             office_echo,
+            cold_discovery,
         )
 
     if limit is None:
@@ -632,6 +684,7 @@ def _resolve_scope(
         partial_reasons,
         len(offices_searched) == 1,
         _cursor_office_echo(office, locked_offices),
+        False,
     )
 
 
@@ -707,8 +760,8 @@ def _run_fanout(
         reasons.append(
             "no_offices_in_scope: explicit empty office list; nothing was searched"
             if explicit_empty
-            else "no_offices_in_scope: no office catalog is cached yet; follow `repair_hint` "
-            "or pass `office` explicitly"
+            else "no_offices_in_scope: no office catalog is cached yet and a blank query "
+            "does not start discovery; follow `repair_hint` or pass `office` explicitly"
         )
     if skipped:
         reasons.append(
@@ -748,22 +801,27 @@ def _gather_enriched(
     reasons: list[str] = []
     temporary_errored: list[str] = []
     single = reraise_single and len(office_ids) == 1
-    for office_id in office_ids:
-        try:
-            rows = locations.search(office_id, query, use_cache=use_cache)
-        except CwmsToolsError as err:
+    # Offices are fetched concurrently (bounded, caller-runs: `concurrency.map_bounded`);
+    # the cache-state reads that chose `office_ids` already happened. Results come
+    # back in input order, so rows and diagnostics are folded exactly as the serial
+    # loop did: there was no early exit on earlier offices' results.
+    outcomes = concurrency.map_bounded(
+        lambda office_id: locations.search(office_id, query, use_cache=use_cache), office_ids
+    )
+    for office_id, outcome in zip(office_ids, outcomes, strict=True):
+        err = outcome.error
+        if err is None:
+            merged.extend(outcome.unwrap())
+        elif isinstance(err, CwmsToolsError):
             if single:
-                raise
+                raise err
             reasons.append(f"{office_id}: {err.envelope.code.value}")
             if err.envelope.temporary:
                 temporary_errored.append(office_id)
-            continue
-        except Exception as exc:  # unexpected — keep the fan-out alive but visible
+        else:  # unexpected — keep the fan-out alive but visible
             if single:
-                raise
-            reasons.append(f"{office_id}: internal_error ({type(exc).__name__})")
-            continue
-        merged.extend(rows)
+                raise err
+            reasons.append(f"{office_id}: internal_error ({type(err).__name__})")
     return merged, reasons, temporary_errored
 
 
@@ -793,12 +851,29 @@ def _parameter_suggestions(
     return publishers.similar_parameters(parameter, vocabulary, expand_base=True) or None
 
 
+def _read_office_rows(
+    office_id: str, *, use_cache: bool
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Whole-office enriched read; `(rows, None)` or `([], cause)` on failure (#224).
+
+    `cause` is the ErrorCode value for an expected error, or
+    `internal_error: <ExcType>` for an unexpected one (no message text).
+    """
+    try:
+        return catalog.enrich_locations(office_id, use_cache=use_cache), None
+    except CwmsToolsError as err:
+        return [], err.envelope.code.value
+    except Exception as exc:  # unexpected: stay visible, never leak its text
+        return [], f"internal_error: {type(exc).__name__}"
+
+
 def _apply_parameter_filter(
     enriched: list[dict[str, Any]],
     parameter: str | None,
     *,
     use_cache: bool,
     observed: dict[str, set[str]] | None = None,
+    failed: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Compute `data_at` per row and apply the optional parameter filter.
 
@@ -806,7 +881,11 @@ def _apply_parameter_filter(
     parameter filter is set. `observed`, when given, is filled with the
     parameter codes of each office whose whole catalog was read successfully
     (a failed read is absent, not empty) — the vocabulary behind
-    `parameter_suggestions` (#97), at no extra catalog cost.
+    `parameter_suggestions` (#97), at no extra catalog cost. `failed`, when
+    given, is filled with `office -> cause` for each whole-office read that
+    failed (#224): rows whose sibling lookup was unresolved are neither
+    promoted, and barren rows are not counted as confirmed non-matches in
+    `dropped_count` (data-bearing non-matches still are).
 
     When `parameter` is set, also pulls in *co-located siblings publishing
     the parameter* from the broader (unfiltered) office catalog, even
@@ -822,18 +901,17 @@ def _apply_parameter_filter(
     for r in enriched:
         by_office.setdefault(r["office_id"], {})[r["name"]] = r
     broader_by_office: dict[str, dict[str, dict[str, Any]]] = {}
+    failed_offices: dict[str, str] = failed if failed is not None else {}
 
     def broader(office_id: str) -> dict[str, dict[str, Any]]:
         cached = broader_by_office.get(office_id)
         if cached is not None:
             return cached
-        try:
-            rows = catalog.enrich_locations(office_id, use_cache=use_cache)
-        except Exception:
-            rows = []
-        else:
-            if observed is not None:
-                observed[office_id] = {p for r in rows for p in r.get("parameters") or []}
+        rows, cause = _read_office_rows(office_id, use_cache=use_cache)
+        if cause is not None:
+            failed_offices[office_id] = cause
+        elif observed is not None:
+            observed[office_id] = {p for r in rows for p in r.get("parameters") or []}
         index = {r["name"]: r for r in rows}
         broader_by_office[office_id] = index
         return index
@@ -878,7 +956,9 @@ def _apply_parameter_filter(
             # as an explicit discovery hint alongside the promoted siblings.
             row["data_at"] = sorted(promoted_here)
             kept.append(row)
-        else:
+        elif row.get("parameter_count", 0) > 0 or row["office_id"] not in failed_offices:
+            # Data-bearing rows are never kept via siblings, so they stay confirmed
+            # non-matches; only a barren row in a failed office is unresolved (#224).
             dropped += 1
 
     _append_unique_promotions(kept, enriched, promoted_rows)
@@ -1138,7 +1218,14 @@ def browse_region(
     Pass the opaque `next_cursor` from a prior response as `cursor` to fetch
     the next page. The cursor encodes the request fingerprint; passing a cursor
     from a different request (different office/state/bbox/kind) raises
-    ``INVALID_CURSOR``.
+    ``INVALID_CURSOR``. A cursor also pins the ordered row identities, so a
+    result that reordered at the same count, or a cursor minted before that
+    guard existed (no `order`), is rejected with ``INVALID_CURSOR``: restart
+    without `cursor`.
+
+    `state` is a two-letter USPS code, validated before any upstream call
+    (unknown -> `invalid_field`) and echoed upper-cased. Unlike search it
+    combines with `office` as a row-level filter.
 
     `kind` filters on the catalog row's `location_kind` (case-insensitive;
     rows with no kind never match). It reflects the catalog's classification,
@@ -1150,10 +1237,13 @@ def browse_region(
         limit = None  # 0 means "no cap"
 
     norm_kind = _normalize_kind(kind)
+    # Validate before any upstream work (the office-directory call) and use the
+    # canonical code for the filter, the cursor hash, and the echo (#229).
+    state_code = _validate_state_code(state) if state is not None else None
     office = offices.require_known_office(office)
     # Hash the upper-cased code: a cursor minted while the office directory was
     # on fallback (`swt` passed through) must still validate after recovery.
-    req = _browse_request_hash(office=office.upper(), bbox=bbox, state=state, kind=norm_kind)
+    req = _browse_request_hash(office=office.upper(), bbox=bbox, state=state_code, kind=norm_kind)
     decoded: dict[str, Any] | None = None
     offset = 0
     if cursor is not None:
@@ -1168,15 +1258,19 @@ def browse_region(
         offset = pagination.validate_continuation(decoded, kind="browse_region", req=req)
 
     enriched = catalog.enrich_locations(office, use_cache=use_cache)
-    rows = _filter_browse_rows(enriched, state=state, kind=norm_kind, bbox=bbox)
+    rows = _filter_browse_rows(enriched, state=state_code, kind=norm_kind, bbox=bbox)
 
     # Data-bearing first, then ghosts; stable by office/name. Mirrors
     # `cwms_search_places` so a capped browse keeps the useful rows.
     rows = sorted(rows, key=lambda r: (-r["parameter_count"], r["office_id"], r["name"]))
     total_count = len(rows)
     ghost_count = sum(1 for r in rows if r["parameter_count"] == 0)
+    # Hash the complete sorted filtered identity list before slicing, as search
+    # does (#190): a same-count reorder between pages would skip/repeat rows.
+    order = pagination.request_hash({"rows": [[r["office_id"], r["name"]] for r in rows]})
     if decoded is not None:
         pagination.ensure_total(decoded, total=total_count)  # catalog-shift guard
+        pagination.ensure_order(decoded, order=order)  # legacy cursors lack `order`
     if limit is None:
         rows = rows[offset:]
         has_more = False
@@ -1192,6 +1286,7 @@ def browse_region(
                 "off": offset + limit,
                 "req": req,
                 "total": total_count,
+                "order": order,
             }
         )
 
@@ -1212,7 +1307,7 @@ def browse_region(
     response: dict[str, Any] = {
         "office": office,
         "bbox": _bbox_to_dict(bbox),
-        "state": state,
+        "state": state_code,
         "result_count": len(rows),
         "ghost_count": ghost_count,
         "total_count": total_count,
@@ -1276,7 +1371,8 @@ def _browse_request_hash(
     """Cursor fingerprint for a browse request.
 
     `kind` joins the hash only when set, so the no-kind hash input is
-    byte-identical to the pre-#133 form and existing cursors still validate.
+    byte-identical to the pre-#133 form. (That does not keep old cursors
+    usable: browse cursors also need a matching `order`, #229.)
     """
     parts: dict[str, Any] = {"office": office, "bbox": _bbox_to_dict(bbox), "state": state}
     if kind is not None:

@@ -296,7 +296,12 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
     parameter: str | None = None
     nearby_non_matching_count: int | None = Field(
         default=None,
-        description="Rows dropped for not publishing `parameter`, when set. Omitted otherwise.",
+        description=(
+            "Confirmed non-matches dropped for not publishing `parameter`, when set; "
+            "omitted otherwise. Barren rows left unresolved by a failed sibling lookup "
+            "(`sibling_lookup_failed` in `partial_reasons`) can be absent from both "
+            "`results` and this count."
+        ),
     )
     parameter_suggestions: list[str] | None = Field(
         default=None,
@@ -310,7 +315,8 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
     repair_hint: SearchRepairHint | None = Field(
         default=None,
         description=(
-            "Search incomplete. `next_step` (enum order): none searched; offices skipped "
+            "Search incomplete. `next_step` (enum order): none searched (blank query, "
+            "cold cache); offices skipped "
             "for budget (`arguments.office`: those, then, if `office` omitted, unsearched "
             "curated offices); only cached offices searched, no data match; budget skip "
             "after a data match. Re-call with `arguments`; continue unless "
@@ -622,7 +628,9 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
         default=None,
         description=(
             "Only with level_lookup_status 'lookup_failed': true when a retry may help "
-            "(the upstream error was temporary), false for a permanent failure such as a 404."
+            "(the upstream error was temporary, e.g. a failed page or malformed "
+            "pagination metadata), false for a permanent failure such as a 404 or an "
+            "exhausted page budget."
         ),
     )
     truncated: bool = False

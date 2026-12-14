@@ -569,17 +569,17 @@ def test_search_places_handler_returns_ghost_office_for_nwo(configured) -> None:
 
 def test_search_places_handler_surfaces_repair_hint_for_empty_scope(configured) -> None:
     """#24: the empty-scope `repair_hint` must survive detail-shaping + Pydantic
-    validation in the MCP adapter, not just exist at the core level. A bare-name
-    search with no office and a cold cache resolves to empty scope (no upstream
-    call) and should carry the structured hint in the tool's response."""
+    validation in the MCP adapter, not just exist at the core level. Since #231
+    only a blank query with no office and a cold cache resolves to empty scope
+    (no upstream call); it should carry the structured hint in the tool's response."""
     server = build_server()
-    result = _call(server, "cwms_search_places", {"query": "Gas Works", "parameter": "Temp-Water"})
+    result = _call(server, "cwms_search_places", {"query": "", "parameter": "Temp-Water"})
     payload = _branch(result.structured_content)
     assert payload["ok"] is True
     hint = payload["repair_hint"]
     assert hint["next_step"] == "no_offices_in_scope"
     assert hint["tool"] == "cwms_search_places"
-    assert hint["arguments"]["query"] == "Gas Works"
+    assert hint["arguments"]["query"] == ""
     assert hint["arguments"]["office"]  # non-empty curated office list
 
 

@@ -73,8 +73,9 @@ def search(
             help=(
                 "USACE office code (list valid codes with `cwms-tools "
                 "offices`). Repeat to fan out across multiple offices "
-                "(e.g. `-o NWDP -o NWDM`). If unknown, omit it: on a fresh "
-                "cache the first call returns no rows and a `repair_hint`; "
+                "(e.g. `-o NWDP -o NWDM`). If unknown, omit it: cached "
+                "offices are searched, or on a fresh cache the first few "
+                "curated ones (none for a blank query); "
                 "keep following `repair_hint` while one is present (optional "
                 "once its `next_step` is `match_found_offices_skipped`; the chain "
                 "ends when a response carries none; see `scope_note`, not proof "
@@ -106,7 +107,9 @@ def search(
                 "(e.g. Temp-Water, Elev, Flow-In). When set, non-publishing "
                 "rows are dropped — except barren parents whose `data_at` "
                 "siblings publish it. `nearby_non_matching_count` reflects "
-                "what was filtered out. If every match is dropped and no "
+                "the confirmed non-matches filtered out; barren rows whose sibling "
+                "lookup failed (`sibling_lookup_failed` in `partial_reasons`) "
+                "can be absent from both results and the count. If every match is dropped and no "
                 "office catalog read publishes the code, the response may add "
                 "`parameter_suggestions` (similar published codes)."
             ),
@@ -163,8 +166,10 @@ def search(
 
     A top-level `repair_hint` (with `partial: true`) keeps the search
     followable to exhaustion; it appears in three cases. When `--office` is
-    omitted and the resolved scope is empty, it names the curated
-    data-bearing offices to retry with. When the per-call fan-out budget
+    omitted and no curated office is cached, a non-blank query searches the
+    first budgeted batch of curated data-bearing offices itself; only a
+    blank query still resolves to an empty scope, and the hint then names
+    the curated offices to retry with. When the per-call fan-out budget
     skips offices, it names the skipped ones (followed, when `--office` was
     omitted, by the curated offices not yet searched). When `--office` is omitted,
     only some curated offices are cached, and no match has data (barren
@@ -178,7 +183,11 @@ def search(
     earlier hops' results, and pass `--office` explicitly to widen (codes
     and region hints: `cwms-tools offices`). Offices that failed with a
     temporary upstream error are listed in `partial_reasons` as
-    `temporary_errors_not_retried` for the caller to retry explicitly.
+    `temporary_errors_not_retried` for the caller to retry explicitly. A
+    `<office>: sibling_lookup_failed (<code>)` reason means the office was
+    searched but its whole-office sibling lookup failed: `data_at` and
+    `--parameter` sibling discovery are incomplete there, and unresolved barren rows
+    may be missing from results and from `nearby_non_matching_count`.
     """
     if limit < 0:
         emit_error(

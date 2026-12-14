@@ -302,7 +302,7 @@ def test_discovery_office_candidates_is_a_priority_order() -> None:
     """#161: a fresh server follows the repair chain with a fan-out budget of
     ceil(workers/2) (4 by default). The first four must be the regional rollups
     and SWT and MVS, the two district offices behind the reviewer's failing
-    cases, so both resolve on the first follow-up call (Fort Peck at NWDM, Foss
+    cases, so both resolve on the initial bare call (#231; Fort Peck at NWDM, Foss
     at SWT) — not an alphabetical slice (LRB, LRC, LRE, LRH).
     """
     cands = offices.discovery_office_candidates()
