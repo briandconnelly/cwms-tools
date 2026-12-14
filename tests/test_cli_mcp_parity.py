@@ -28,7 +28,7 @@ import copy
 import json
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import cwms
 import pytest
@@ -967,3 +967,36 @@ def test_search_places_sibling_lookup_failure_parity_real_producer(
     if parameter:
         assert cli_data["nearby_non_matching_count"] == 0
     assert "secret" not in json.dumps(cli_data)
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_history_rollup_offset_parity(detail: str, configured, monkeypatch) -> None:
+    """#266: `bucket_offset` and offset-spelled buckets survive both sinks alike."""
+    fields = cast("dict[str, Any]", HISTORY["fields"])
+    mcp_args = cast("tuple[str, dict[str, Any]]", HISTORY["mcp"])[1]
+    raw = {
+        **fields,
+        "begin": "2026-01-01T00:00:00-08:00",
+        "end": "2026-01-02T00:00:00-08:00",
+        "rollup": "daily",
+        "values": [],
+        "buckets": [
+            {"timestamp": "2026-01-01T00:00:00-08:00", "min": 1, "max": 2, "mean": 1.5, "count": 2}
+        ],
+        "bucket_offset": "-08:00",
+    }
+    monkeypatch.setattr(values, "get_history", lambda *a, **k: copy.deepcopy(raw))
+    window = ["--begin", raw["begin"], "--end", raw["end"], "--rollup", "daily"]
+    cli = _cli_data(HISTORY, ["value", "history", "SWT/FOSS/Elev", *window, "--detail", detail])
+    mcp = _mcp_data(
+        "cwms_get_history",
+        {
+            **mcp_args,
+            "begin_iso": raw["begin"],
+            "end_iso": raw["end"],
+            "rollup": "daily",
+            "detail": detail,
+        },
+    )
+    assert cli == mcp
+    assert cli["bucket_offset"] == "-08:00"

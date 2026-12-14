@@ -279,7 +279,8 @@ def history(
                 "5,000 — see `truncated`; 30 days of 15-minute data is ~2,900 "
                 "points, ~220 KB). For windows longer than about two days use "
                 "'hourly'/'daily', which return per-bucket min/max/mean/count "
-                "(UTC buckets) and are not subject to that cap. The `summary` "
+                "(buckets aligned to --begin's UTC offset; see `bucket_offset`) "
+                "and are not subject to that cap. The `summary` "
                 "key is always present regardless of rollup (null only when the "
                 "window has no numeric observations)."
             ),
@@ -310,6 +311,7 @@ def history(
         begin_dt = values.parse_rfc3339(begin, field="begin")
         end_dt = values.parse_rfc3339(end, field="end")
         values.require_window(begin_dt, end_dt, begin_field="begin", end_field="end")
+        values.require_rollup_offset(begin_dt, rollup.value, begin_field="begin")
         payload = values.get_history(
             office,
             name,

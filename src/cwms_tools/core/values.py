@@ -11,7 +11,7 @@ import contextvars
 import re
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from cwms_tools.core import (
@@ -476,6 +476,7 @@ def get_history(
         )
     office = offices.require_known_office(office)
     require_window(begin, end)
+    bucket_tz = _bucket_timezone(begin) if rollup != "raw" else None
     tsid = timeseries.require_canonical_ts_id(office, location, parameter)
     parts = publishers.parse_ts_id(tsid)
     series = timeseries.fetch_window(tsid, office=office, begin=begin, end=end, unit=unit)
@@ -514,9 +515,64 @@ def get_history(
     else:
         # Rolled-up: omit the raw points (the whole point is fewer rows) and
         # return the per-bucket aggregates instead.
+        # Buckets align to begin's fixed UTC offset (#266), and so does a
+        # continuation `next_begin`, so following it keeps the same frame.
+        assert bucket_tz is not None
         response["values"] = []
-        response["buckets"] = _bucketize(values, rollup)
+        response["buckets"] = _bucketize(values, rollup, bucket_tz)
+        response["bucket_offset"] = _format_offset(bucket_tz)
+        if response["next_begin"]:
+            response["next_begin"] = _in_offset(response["next_begin"], bucket_tz)
     return response
+
+
+def require_rollup_offset(begin: datetime, rollup: str, *, begin_field: str = "begin") -> None:
+    """Surface pre-check: reject a begin offset rollup buckets can't align to (#266)."""
+    if rollup != "raw":
+        _bucket_timezone(begin, field=begin_field)
+
+
+def _bucket_timezone(begin: datetime, *, field: str = "begin") -> timezone:
+    """The fixed UTC offset of `begin`, used to align rollup buckets (#266).
+
+    Rejects an offset finer than a whole minute: RFC3339 cannot spell it, so
+    the bucket timestamps and `bucket_offset` could not represent it exactly.
+    """
+    offset = begin.utcoffset() or timedelta(0)
+    if offset % timedelta(minutes=1):
+        raise CwmsToolsError.of(
+            ErrorCode.INVALID_FIELD,
+            f"begin offset {offset} is not a whole number of minutes.",
+            field=field,
+            value=begin.isoformat(),
+            reason="Rollup buckets align to begin's UTC offset; use a ±HH:MM offset or Z.",
+        )
+    return timezone(offset)
+
+
+def _format_offset(tz: timezone) -> str:
+    """`Z` for UTC, else `±HH:MM`."""
+    offset = tz.utcoffset(None)
+    if not offset:
+        return "Z"
+    sign = "-" if offset < timedelta(0) else "+"
+    minutes = abs(offset) // timedelta(minutes=1)
+    return f"{sign}{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _rfc3339(dt: datetime, *, ms: bool = False) -> str:
+    """RFC3339 in `dt`'s own offset, `Z` for UTC; optional millisecond precision."""
+    text = dt.isoformat(timespec="milliseconds" if ms else "seconds")
+    return text[:-6] + "Z" if text.endswith("+00:00") else text
+
+
+def _in_offset(timestamp: str, tz: timezone) -> str:
+    """Re-encode an RFC3339 instant in `tz`, keeping millisecond precision."""
+    try:
+        dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return timestamp
+    return _rfc3339(dt.astimezone(tz), ms=dt.microsecond != 0)
 
 
 def _cap_raw_points(
@@ -626,14 +682,16 @@ def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     }
 
 
-def _bucketize(values: list[dict[str, Any]], rollup: str) -> list[dict[str, Any]]:
-    """Group points into UTC hour/day buckets with min/max/mean/count.
+def _bucketize(
+    values: list[dict[str, Any]], rollup: str, tz: timezone = UTC
+) -> list[dict[str, Any]]:
+    """Group points into hour/day buckets in fixed offset `tz` with min/max/mean/count.
 
-    Buckets are half-open intervals floored to the UTC hour (`hourly`) or UTC
-    calendar day (`daily`); the bucket `timestamp` is the interval start. Only
-    numeric observations contribute; empty buckets are not emitted. Bucketing
-    on UTC keeps the boundaries deterministic and independent of the series'
-    local timezone.
+    Buckets are half-open intervals floored to the hour (`hourly`) or calendar
+    day (`daily`) in `tz` — the request's begin offset (#266), not the series'
+    local timezone, and fixed across DST. The bucket `timestamp` is the
+    interval start, spelled in `tz`. Only numeric observations contribute;
+    empty buckets are not emitted.
     """
     buckets: dict[str, dict[str, Any]] = {}
     for point in values:
@@ -641,7 +699,7 @@ def _bucketize(values: list[dict[str, Any]], rollup: str) -> list[dict[str, Any]
         ts = point.get("timestamp")
         if not isinstance(value, (int, float)) or not isinstance(ts, str):
             continue
-        key = _bucket_key(ts, rollup)
+        key = _bucket_key(ts, rollup, tz)
         if key is None:
             continue
         agg = buckets.get(key)
@@ -674,14 +732,14 @@ def _bucketize(values: list[dict[str, Any]], rollup: str) -> list[dict[str, Any]
     return out
 
 
-def _bucket_key(timestamp: str, rollup: str) -> str | None:
-    """Floor an RFC3339 UTC timestamp to its hour/day bucket start (RFC3339).
+def _bucket_key(timestamp: str, rollup: str, tz: timezone = UTC) -> str | None:
+    """Floor an RFC3339 timestamp to its hour/day bucket start in `tz` (RFC3339).
 
     Returns None for an unparseable timestamp or an unexpected rollup (callers
     validate `rollup` ∈ {hourly, daily}; this stays defensive rather than
     silently treating an unknown mode as daily)."""
     try:
-        dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(UTC)
+        dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(tz)
     except ValueError:
         return None
     if rollup == "hourly":
@@ -690,7 +748,7 @@ def _bucket_key(timestamp: str, rollup: str) -> str | None:
         floored = dt.replace(hour=0, minute=0, second=0, microsecond=0)
     else:
         return None
-    return floored.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _rfc3339(floored)
 
 
 @dataclass(frozen=True)
@@ -990,4 +1048,11 @@ def _coerce_dt(raw: Any) -> datetime | None:
     return None
 
 
-__all__ = ["get_history", "get_profile", "get_value", "parse_rfc3339", "require_window"]
+__all__ = [
+    "get_history",
+    "get_profile",
+    "get_value",
+    "parse_rfc3339",
+    "require_rollup_offset",
+    "require_window",
+]

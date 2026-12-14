@@ -664,11 +664,16 @@ class HistorySummary(CompactDumpMixin, BaseModel):
 
 
 class HistoryBucket(CompactDumpMixin, BaseModel):
-    """One server-side rollup bucket (per UTC hour or day)."""
+    """One server-side rollup bucket (per hour or day in `bucket_offset`)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    timestamp: str = Field(description="RFC3339 UTC bucket start (half-open interval).")
+    timestamp: str = Field(
+        description=(
+            "RFC3339 bucket start (half-open interval), in the response's "
+            "`bucket_offset` (the begin offset)."
+        )
+    )
     min: float
     max: float
     mean: float
@@ -718,6 +723,14 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
     buckets: list[HistoryBucket] | None = Field(
         default=None,
         description="Per-bucket aggregates when `rollup` is 'hourly'/'daily'; omitted for 'raw'.",
+    )
+    bucket_offset: str | None = Field(
+        default=None,
+        description=(
+            "UTC offset the buckets align to ('Z' or '±HH:MM'): the offset of the "
+            "window begin, fixed for the whole window (no DST shift). A daily "
+            "bucket is a calendar day in this offset. Omitted for 'raw'."
+        ),
     )
     value_count: int = Field(
         description=(
