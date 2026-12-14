@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cwms_search_places` / `cwms-tools place search` with `office` omitted no longer returns an
+  empty first response on a cold cache (#231). When no curated office's locations catalog is
+  cached and the query is not blank, the call searches the first budgeted batch of the curated
+  discovery list itself (NWDM, NWDP, SWT, MVS with the default 8 workers). Scope, upstream
+  requests and continuation match the explicit curated-list retry the old `no_offices_in_scope`
+  hint named: `offices_searched` lists the batch, the rest are in `offices_skipped_for_budget`,
+  and `repair_hint` continues over them (`match_found_offices_skipped`, optional, once a match
+  has data). `office` is still echoed as omitted. This saves one tool call per cold bare search
+  and moves that batch's upstream latency into the first call. Unchanged: a blank query still
+  returns the empty `no_offices_in_scope` result and hint, `office=[]` still searches nothing,
+  and a cache holding any curated office still searches only the cached ones first.
 - `cwms_get_profile` / `cwms-tools value profile` now read a string's depth sensors
   concurrently instead of one after another (refs #237). The profile keeps its
   shallow-to-deep order, the top-level `unit` still comes from the first successful sensor in

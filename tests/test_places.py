@@ -735,32 +735,116 @@ def test_search_places_multi_office_records_failed_office_as_partial(configured,
     assert resp["offices_searched"] == ["SWT", "NWO"]
 
 
-def test_search_places_no_office_arg_uses_cached_scope_only(configured, mocked) -> None:
-    """When `office` is omitted and nothing is cached, the fanout default
-    is empty — the response should not silently expand to every office.
-    The caller is told via `partial: true` + `partial_reasons`."""
+def _mock_empty_catalogs(mocked) -> None:
+    mocked.add(responses.GET, f"{API_ROOT}catalog/LOCATIONS", json={"locations": []}, status=200)
+    mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json={"entries": []}, status=200)
+
+
+def test_search_places_cold_bare_search_fetches_first_curated_batch(
+    configured, mocked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#231: with `office` omitted and no curated catalog cached, the first call
+    searches the first budgeted batch of curated offices itself instead of
+    bouncing with an empty `no_offices_in_scope` result. It never expands to
+    every office: the rest are reported as budget skips with a continuation."""
+    monkeypatch.setattr(places, "_fanout_budget", lambda: 4)
+    _mock_empty_catalogs(mocked)
+    curated = offices.discovery_office_candidates()
+    payload = places.search_places("Fremont Bridge", parameter="Temp-Water")
+    assert payload["office"] is None
+    assert payload["offices_searched"] == curated[:4]
+    assert payload["offices_skipped_for_budget"] == curated[4:]
+    assert payload["partial"] is True
+    # Nothing came from cache, so the cache-derived reason must not appear.
+    assert not any(r.startswith("cached_scope_incomplete") for r in payload["partial_reasons"])
+    assert not any(r.startswith("no_offices_in_scope") for r in payload["partial_reasons"])
+    hint = payload["repair_hint"]
+    assert hint["next_step"] == "offices_skipped_for_budget"
+    assert hint["arguments"] == {
+        "query": "Fremont Bridge",
+        "office": curated[4:],
+        "parameter": "Temp-Water",
+    }
+
+
+def test_search_places_cold_bare_search_match_keeps_optional_continuation(
+    configured, mocked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#231 + #191: a usable match in the first cold batch still offers the
+    optional hint over the curated offices not yet searched."""
+    monkeypatch.setattr(places, "_fanout_budget", lambda: 4)
+    mocked.add(responses.GET, f"{API_ROOT}catalog/LOCATIONS", json=LOCATIONS_PAYLOAD, status=200)
+    mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json=TIMESERIES_PAYLOAD, status=200)
+    curated = offices.discovery_office_candidates()
+    payload = places.search_places("FOSS")
+    assert payload["results"][0]["parameter_count"] > 0
+    hint = payload["repair_hint"]
+    assert hint["next_step"] == "match_found_offices_skipped"
+    assert hint["arguments"] == {"query": "FOSS", "office": curated[4:]}
+
+
+def test_search_places_cold_bare_search_covering_every_curated_office_is_complete(
+    configured, mocked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A budget large enough for the whole curated list leaves nothing skipped:
+    no forced `partial`, no hint, and `scope_note` says what was covered."""
+    curated = offices.discovery_office_candidates()
+    monkeypatch.setattr(places, "_fanout_budget", lambda: len(curated))
+    _mock_empty_catalogs(mocked)
     payload = places.search_places("Fremont Bridge")
+    assert payload["offices_searched"] == curated
+    assert payload["offices_skipped_for_budget"] == []
+    assert "partial" not in payload
+    assert "repair_hint" not in payload
+    assert "scope_note" in payload
+
+
+def test_search_places_cold_bare_search_matches_the_hinted_retry_upstream(
+    configured, mocked, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#231: the implicit cold fetch issues the same upstream requests, and the
+    same scope and continuation, as the explicit curated-list call the old
+    `no_offices_in_scope` hint named."""
+    monkeypatch.setattr(places, "_fanout_budget", lambda: 4)
+    _mock_empty_catalogs(mocked)
+    implicit = places.search_places("Folsom")
+    implicit_urls = sorted(c.request.url for c in mocked.calls)
+    assert implicit_urls  # the instrument sees requests at all
+    mocked.calls.reset()
+    fresh = Cache(directory=tmp_path / "cache-explicit")
+    set_cache(fresh)
+    try:
+        explicit = places.search_places("Folsom", office=offices.discovery_office_candidates())
+        explicit_urls = sorted(c.request.url for c in mocked.calls)
+    finally:
+        fresh.close()
+    assert implicit_urls == explicit_urls
+    for key in ("offices_searched", "offices_skipped_for_budget", "partial_reasons", "repair_hint"):
+        assert implicit[key] == explicit[key]
+    assert implicit["office"] is None
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_search_places_cold_blank_query_does_not_start_discovery(
+    configured, mocked, blank: str
+) -> None:
+    """A blank query skips the name filter and reads whole office catalogs, so
+    it never triggers implicit discovery (#231): nothing is fetched, and the
+    empty-scope `repair_hint` (#24) still names the curated list to opt in."""
+    payload = places.search_places(blank, parameter="Temp-Water")
+    assert len(mocked.calls) == 0
     assert payload["offices_searched"] == []
     assert payload["results"] == []
     assert payload["partial"] is True
     assert any("no_offices_in_scope" in r for r in payload["partial_reasons"])
-
-
-def test_search_places_empty_scope_returns_repair_hint(configured, mocked) -> None:
-    """#24: a bare-name search with nothing in scope is otherwise a dead end.
-    Surface a structured `repair_hint` that names a concrete, ready-to-use
-    data-bearing office list to retry with, instead of the generic
-    'omit or pass a list' string."""
-    payload = places.search_places("Gas Works", parameter="Temp-Water")
     hint = payload["repair_hint"]
     assert hint["next_step"] == "no_offices_in_scope"
     assert hint["tool"] == "cwms_search_places"
-    # The hint echoes the caller's query/parameter so it is copy-paste retryable.
-    assert hint["arguments"]["query"] == "Gas Works"
-    assert hint["arguments"]["parameter"] == "Temp-Water"
-    # And names a non-empty, concrete office list (the curated data-bearing set).
-    assert hint["arguments"]["office"] == offices.discovery_office_candidates()
-    assert hint["arguments"]["office"]  # non-empty
+    assert hint["arguments"] == {
+        "query": blank,
+        "office": offices.discovery_office_candidates(),
+        "parameter": "Temp-Water",
+    }
 
 
 def test_search_places_with_office_has_no_repair_hint(configured, mocked) -> None:
@@ -1502,19 +1586,15 @@ def test_search_places_cold_chain_reaches_every_curated_office(
     configured, mocked, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Follow the hint chain from a cold cache until no office is skipped: every
-    curated office must be searched exactly once, richest first."""
+    curated office must be searched exactly once, richest first. The first,
+    bare call is itself the first searched batch (#231)."""
     monkeypatch.setattr(places, "_fanout_budget", lambda: 4)
     mocked.add(responses.GET, f"{API_ROOT}catalog/LOCATIONS", json={"locations": []}, status=200)
     mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json={"entries": []}, status=200)
-    first = places.search_places("Fort Peck")
-    assert first["results"] == [] and first["partial"] is True
-    assert first["repair_hint"]["next_step"] == "no_offices_in_scope"
-    assert "while one is present" in first["repair_hint"]["message"]
-    searched: list[str] = []
-    hint = first["repair_hint"]
+    resp = places.search_places("Fort Peck")
+    assert resp["results"] == [] and resp["partial"] is True
+    searched: list[str] = list(resp["offices_searched"])
     for _ in range(10):
-        resp = places.search_places(**hint["arguments"])
-        searched.extend(resp["offices_searched"])
         if "repair_hint" not in resp:
             assert resp.get("partial", False) is False
             break
@@ -1522,6 +1602,10 @@ def test_search_places_cold_chain_reaches_every_curated_office(
         assert hint["next_step"] == "offices_skipped_for_budget"
         assert "while one is present" in hint["message"]
         assert "cursor" not in hint["arguments"] and "limit" not in hint["arguments"]
+        resp = places.search_places(**hint["arguments"])
+        searched.extend(resp["offices_searched"])
+    else:
+        pytest.fail("repair_hint chain did not end within 10 hops")
     assert searched[:4] == ["NWDM", "NWDP", "SWT", "MVS"]
     assert searched == offices.discovery_office_candidates()
 
@@ -1529,7 +1613,8 @@ def test_search_places_cold_chain_reaches_every_curated_office(
 def test_search_places_no_offices_in_scope_reason_does_not_tell_caller_to_omit_office(
     configured, mocked
 ) -> None:
-    payload = places.search_places("Fort Peck")
+    # A blank query is the one bare search that still resolves to an empty scope (#231).
+    payload = places.search_places("")
     reason = next(r for r in payload["partial_reasons"] if r.startswith("no_offices_in_scope"))
     assert "omit" not in reason
     assert "repair_hint" in reason
@@ -2066,14 +2151,16 @@ def test_discovery_candidates_include_the_surveyed_spd_sad_nad_districts() -> No
 def test_search_places_cold_chain_reaches_spk_for_del_valle(
     configured, mocked, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#187: following the hints from a cold cache must find SPK's Del Valle."""
+    """#187: following the hints from a cold cache must find SPK's Del Valle.
+    The bare call is the first searched batch (#231), so SPK is one hint away."""
     monkeypatch.setattr(places, "_fanout_budget", lambda: 4)
     _del_valle_catalogs(mocked)
     first = places.search_places("Del Valle")
-    hops = _follow(first["repair_hint"])
+    assert first["offices_searched"] == ["NWDM", "NWDP", "SWT", "MVS"]
+    hops = [first, *_follow(first["repair_hint"])]
     found = {(r["office_id"], r["name"], r["parameter_count"]) for h in hops for r in h["results"]}
     assert ("SPK", "Del Valle", 1) in found
-    assert "SPK" in hops[1]["offices_searched"], "SPK is reached on the second hop"
+    assert "SPK" in hops[1]["offices_searched"], "SPK is reached on the second call"
 
 
 def test_search_places_ghost_only_warm_match_still_widens(configured, mocked) -> None:
@@ -2161,7 +2248,7 @@ def test_search_places_scope_note_absent_when_a_hint_or_match_exists(configured,
     _arm_all(mocked)
     hit = places.search_places("FOSS", office="SWT")
     assert hit["results"] and "scope_note" not in hit
-    cold = places.search_places("Folsom")  # empty implicit scope: hint, no note
+    cold = places.search_places("Folsom")  # implicit scope without a match: hint, no note
     assert "repair_hint" in cold and "scope_note" not in cold
     nothing = places.search_places("Folsom", office=[])  # deliberate empty scope
     assert "scope_note" not in nothing
@@ -2360,8 +2447,9 @@ def test_search_places_match_mid_chain_turns_the_hint_optional_then_back(
 
     monkeypatch.setattr(places, "_gather_enriched", gather)
     monkeypatch.setattr(places, "_apply_parameter_filter", lambda rows, *a, **k: (rows, 0))
+    # The bare call searches the first curated batch itself (#231): no match there.
     hint = places.search_places("Folsom")["repair_hint"]
-    reasons: list[str] = []
+    reasons: list[str] = [hint["next_step"]]
     for _ in range(10):
         resp = places.search_places(**hint["arguments"])
         if "repair_hint" not in resp:

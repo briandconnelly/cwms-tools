@@ -71,8 +71,9 @@ def search(
             help=(
                 "USACE office code (list valid codes with `cwms-tools "
                 "offices`). Repeat to fan out across multiple offices "
-                "(e.g. `-o NWDP -o NWDM`). If unknown, omit it: on a fresh "
-                "cache the first call returns no rows and a `repair_hint`; "
+                "(e.g. `-o NWDP -o NWDM`). If unknown, omit it: cached "
+                "offices are searched, or on a fresh cache the first few "
+                "curated ones (none for a blank query); "
                 "keep following `repair_hint` while one is present (optional "
                 "once its `next_step` is `match_found_offices_skipped`; the chain "
                 "ends when a response carries none; see `scope_note`, not proof "
@@ -163,8 +164,10 @@ def search(
 
     A top-level `repair_hint` (with `partial: true`) keeps the search
     followable to exhaustion; it appears in three cases. When `--office` is
-    omitted and the resolved scope is empty, it names the curated
-    data-bearing offices to retry with. When the per-call fan-out budget
+    omitted and no curated office is cached, a non-blank query searches the
+    first budgeted batch of curated data-bearing offices itself; only a
+    blank query still resolves to an empty scope, and the hint then names
+    the curated offices to retry with. When the per-call fan-out budget
     skips offices, it names the skipped ones (followed, when `--office` was
     omitted, by the curated offices not yet searched). When `--office` is omitted,
     only some curated offices are cached, and no match has data (barren

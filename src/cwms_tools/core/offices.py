@@ -6,7 +6,9 @@ Backs two surfaces:
   via `list_offices()` which returns full office records; and
 - the optional-`office` mode of `cwms_search_places`: when an agent asks
   "what is the water temperature at Fremont Bridge?" without naming an
-  office, the tool fans out across offices already cached this session.
+  office, the tool fans out across offices already cached this session,
+  or, when none is cached, across the first budgeted batch of the curated
+  discovery list (#231).
 
 This module supplies the office list both upstream-fresh and as a degraded
 fallback for the "no offices cached, no upstream" cold start. The fanout
@@ -493,8 +495,9 @@ def cached_offices_for_locations() -> list[str]:
 def discovery_office_candidates() -> list[str]:
     """The curated data-bearing office set used to seed name-first discovery.
 
-    When an agent searches by bare name with no office in scope, this is the
-    concrete list `cwms_search_places` names in its `repair_hint` (issue #24):
+    When an agent searches by bare name with no office cached, this is the
+    list `cwms_search_places` seeds its scope from (#231; a blank query gets
+    it named in a `repair_hint` instead, issue #24):
     the same heuristic slice `cached_offices_for_locations` probes — regional
     rollups (NWDM/NWDP) plus the district-publishing offices — so the agent
     gets a realistic, mostly data-bearing starting set rather than the full
