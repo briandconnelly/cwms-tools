@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cwms_search_places` / `cwms-tools search` now fetch the budgeted offices of one call
+  concurrently instead of one after another (refs #231, part a). Results, partial reasons,
+  skipped offices and repair hints keep their serial order and content. The new shared
+  `concurrency.map_bounded` primitive runs on the existing bounded executor with a
+  caller-runs drain, so it cannot starve the pool (including with `CWMS_TOOLS_WORKERS=1`,
+  where it is serial) and upstream requests stay bounded by the shared permit. The first
+  bare search still reads only the cache (part b is unchanged).
+
 - Cache presence probes (`location_catalog_cached`, `ts_catalog_cached`) no longer
   deserialize the cached catalog (#234). A new `Cache.contains` answers membership from
   diskcache's index (honoring TTL, delete/clear and the `--no-cache`/`--isolated` bypass

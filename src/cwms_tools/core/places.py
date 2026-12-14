@@ -773,22 +773,27 @@ def _gather_enriched(
     reasons: list[str] = []
     temporary_errored: list[str] = []
     single = reraise_single and len(office_ids) == 1
-    for office_id in office_ids:
-        try:
-            rows = locations.search(office_id, query, use_cache=use_cache)
-        except CwmsToolsError as err:
+    # Offices are fetched concurrently (bounded, caller-runs: `concurrency.map_bounded`);
+    # the cache-state reads that chose `office_ids` already happened. Results come
+    # back in input order, so rows and diagnostics are folded exactly as the serial
+    # loop did: there was no early exit on earlier offices' results.
+    outcomes = concurrency.map_bounded(
+        lambda office_id: locations.search(office_id, query, use_cache=use_cache), office_ids
+    )
+    for office_id, outcome in zip(office_ids, outcomes, strict=True):
+        err = outcome.error
+        if err is None:
+            merged.extend(outcome.unwrap())
+        elif isinstance(err, CwmsToolsError):
             if single:
-                raise
+                raise err
             reasons.append(f"{office_id}: {err.envelope.code.value}")
             if err.envelope.temporary:
                 temporary_errored.append(office_id)
-            continue
-        except Exception as exc:  # unexpected — keep the fan-out alive but visible
+        else:  # unexpected — keep the fan-out alive but visible
             if single:
-                raise
-            reasons.append(f"{office_id}: internal_error ({type(exc).__name__})")
-            continue
-        merged.extend(rows)
+                raise err
+            reasons.append(f"{office_id}: internal_error ({type(err).__name__})")
     return merged, reasons, temporary_errored
 
 
