@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `cwms_get_history` and `cwms-tools value history` with `rollup` `hourly` or
+  `daily` now align buckets to the UTC offset of the window begin instead of UTC
+  (#266). A `-08:00` begin yields calendar days in Pacific Standard Time. Bucket timestamps and a
+  rolled-up `next_begin` are written in that offset. The new `bucket_offset`
+  field (`Z` or `±HH:MM`) names it. The offset stays fixed for the whole window
+  and does not follow DST. UTC requests return the same buckets as before. A
+  rollup whose begin offset is not a whole number of minutes is rejected with
+  `invalid_field`.
+
 ## [0.12.0] - 2026-12-13
 
 0.11.0 was prepared (#249) but never tagged or published; its changes ship in this release.

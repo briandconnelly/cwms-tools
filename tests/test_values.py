@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import cwms
 import pytest
@@ -1408,3 +1408,107 @@ def test_require_window_rejects_naive_datetime() -> None:
         values.require_window(datetime(2026, 5, 17), datetime(2026, 5, 18, tzinfo=UTC))
     assert ex.value.envelope.code is ErrorCode.INVALID_FIELD
     assert _details(ex.value).field == "begin"
+
+
+# --- #266: rollup buckets align to begin's UTC offset -----------------------
+
+PST = timezone(timedelta(hours=-8))
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def test_daily_rollup_aligns_to_begin_offset(configured) -> None:
+    """A -08:00 begin yields Pacific calendar days, not UTC days (#266)."""
+    pts = [
+        (datetime(2026, 11, 29, 8, tzinfo=UTC), 1.0),  # 00:00 PST Nov 29
+        (datetime(2026, 11, 30, 7, 59, tzinfo=UTC), 3.0),  # 23:59 PST Nov 29
+        (datetime(2026, 11, 30, 8, tzinfo=UTC), 5.0),  # 00:00 PST Nov 30
+    ]
+    payload = _history(
+        "daily",
+        points=pts,
+        begin=datetime(2026, 11, 29, tzinfo=PST),
+        end=datetime(2026, 12, 1, tzinfo=PST),
+    )
+    assert payload["bucket_offset"] == "-08:00"
+    assert [(b["timestamp"], b["count"]) for b in payload["buckets"]] == [
+        ("2026-11-29T00:00:00-08:00", 2),
+        ("2026-11-30T00:00:00-08:00", 1),
+    ]
+
+
+def test_hourly_rollup_aligns_to_half_hour_offset(configured) -> None:
+    pts = [
+        (datetime(2026, 5, 17, 18, 29, tzinfo=UTC), 1.0),  # 23:59 IST
+        (datetime(2026, 5, 17, 18, 30, tzinfo=UTC), 2.0),  # 00:00 IST next day
+    ]
+    payload = _history(
+        "hourly",
+        points=pts,
+        begin=datetime(2026, 5, 17, 23, tzinfo=IST),
+        end=datetime(2026, 5, 18, 1, tzinfo=IST),
+    )
+    assert payload["bucket_offset"] == "+05:30"
+    assert [b["timestamp"] for b in payload["buckets"]] == [
+        "2026-05-17T23:00:00+05:30",
+        "2026-05-18T00:00:00+05:30",
+    ]
+
+
+def test_utc_rollup_output_unchanged(configured) -> None:
+    pts = [(datetime(2026, 5, 17, 6, tzinfo=UTC), 1.0)]
+    payload = _history(
+        "daily",
+        points=pts,
+        begin=datetime(2026, 5, 17, tzinfo=UTC),
+        end=datetime(2026, 5, 18, tzinfo=UTC),
+    )
+    assert payload["bucket_offset"] == "Z"
+    assert payload["buckets"][0]["timestamp"] == "2026-05-17T00:00:00Z"
+
+
+def test_raw_history_has_no_bucket_offset(configured) -> None:
+    pts = [(datetime(2026, 5, 17, 6, tzinfo=UTC), 1.0)]
+    payload = _history(
+        points=pts,
+        begin=datetime(2026, 5, 17, tzinfo=PST),
+        end=datetime(2026, 5, 18, tzinfo=PST),
+    )
+    assert "bucket_offset" not in payload
+
+
+def test_rollup_next_begin_keeps_begin_offset(configured, monkeypatch) -> None:
+    """A continuation stays in the request's offset so the next page buckets alike."""
+    from cwms_tools.core import timeseries
+
+    monkeypatch.setattr(
+        timeseries, "require_canonical_ts_id", lambda *a, **k: "X.Elev.Inst.1Hour.0.V"
+    )
+    monkeypatch.setattr(
+        timeseries,
+        "fetch_window",
+        lambda *a, **k: {
+            "values": [{"timestamp": "2026-11-29T09:00:00Z", "value": 1.0}],
+            "unit": "ft",
+            "begin": "2026-11-29T00:00:00-08:00",
+            "end": "2026-12-01T00:00:00-08:00",
+            "truncated": True,
+            "next_begin": "2026-11-29T09:00:00.001Z",
+        },
+    )
+    payload = values.get_history(
+        "SWT",
+        "X",
+        "Elev",
+        begin=datetime(2026, 11, 29, tzinfo=PST),
+        end=datetime(2026, 12, 1, tzinfo=PST),
+        rollup="daily",
+    )
+    assert payload["next_begin"] == "2026-11-29T01:00:00.001-08:00"
+
+
+def test_rollup_rejects_sub_minute_offset() -> None:
+    begin = datetime(2026, 5, 17, tzinfo=timezone(timedelta(seconds=30)))
+    with pytest.raises(CwmsToolsError) as exc:
+        values.require_rollup_offset(begin, "daily", begin_field="begin_iso")
+    assert exc.value.envelope.code == ErrorCode.INVALID_FIELD
+    values.require_rollup_offset(begin, "raw")  # raw is unaffected
