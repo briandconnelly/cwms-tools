@@ -16,6 +16,7 @@ from typing import Any
 
 from cwms_tools.core import (
     catalog,
+    concurrency,
     deadline,
     depth,
     levels,
@@ -57,6 +58,7 @@ def get_value(
     unit: str = "EN",
     classify_against_levels: bool = False,
     status_budget_seconds: float | None = None,
+    sibling_repair: bool = True,
 ) -> dict[str, Any]:
     """Latest value for one (office, location, parameter).
 
@@ -100,10 +102,15 @@ def get_value(
 
     `status_budget_seconds` (default 8 s) caps how long the threshold
     lookup may run when classification is requested.
+
+    `sibling_repair=False` skips the office-wide sibling lookup that enriches a
+    `ghost_location` error (the code is unchanged); only the profile uses it.
     """
     timeutil.require_window_span(window)
     office = offices.require_known_office(office)
-    tsid = timeseries.require_canonical_ts_id(office, location, parameter)
+    tsid = timeseries.require_canonical_ts_id(
+        office, location, parameter, sibling_repair=sibling_repair
+    )
     parts = publishers.parse_ts_id(tsid)
     series = timeseries.fetch_latest(tsid, office=office, window=window, unit=unit)
     latest = series.get("latest") or {}
@@ -208,10 +215,7 @@ def get_profile(
     if not children and not unchecked:
         _require_profile_parent(office, name, use_cache=use_cache)
 
-    profile = [
-        _profile_entry(office, loc, parameter, parsed, window=window, unit=unit)
-        for loc, parsed in children
-    ]
+    profile = _read_sensors(office, children, parameter, window=window, unit=unit)
     # Top-level `unit` mirrors the other value tools: the actual measurement
     # unit of the readings (e.g. degF, ft), taken from the first sensor read
     # successfully; fall back to the requested unit system if every read failed.
@@ -258,6 +262,61 @@ def get_profile(
     return response
 
 
+class _Skipped(Exception):
+    """A sensor read not started because an earlier read failed unexpectedly."""
+
+
+def _read_sensors(
+    office: str,
+    children: list[tuple[str, dict[str, Any]]],
+    parameter: str,
+    *,
+    window: timedelta,
+    unit: str,
+) -> list[dict[str, Any]]:
+    """Profile rows for `children` (already depth-sorted), read concurrently.
+
+    Reads are bounded and caller-runs (`concurrency.map_bounded`) and are then folded in depth
+    order, so error rows and everything derived from them come out exactly as the serial loop
+    produced them: no read depended on an earlier one's result. An unexpected (non-CWMS)
+    exception sets a per-call abort flag so reads not yet started are skipped, as the serial
+    loop stopped there; the first such exception in depth order among those that ran is raised.
+
+    One deliberate precedence change: `map_bounded` checks the per-call deadline before each
+    read starts, so a sensor whose turn begins after expiry gets the temporary deadline
+    `upstream_error` even where the serial read would have answered from cache without HTTP
+    (e.g. a permanent `not_found` from cached ts ids). "Not determined in time" is true, and
+    a retry returns the cached answer.
+    """
+    abort = threading.Event()
+
+    def read(child: tuple[str, dict[str, Any]]) -> dict[str, Any]:
+        if abort.is_set():  # an earlier read failed unexpectedly: the serial loop had stopped
+            raise _Skipped
+        try:
+            return _profile_entry(office, child[0], parameter, child[1], window=window, unit=unit)
+        except Exception:
+            abort.set()
+            raise
+
+    outcomes = concurrency.map_bounded(read, children)
+    profile: list[dict[str, Any]] = []
+    for (loc, parsed), outcome in zip(children, outcomes, strict=True):
+        err = outcome.error
+        if err is None:
+            profile.append(outcome.unwrap())
+        elif isinstance(err, _Skipped):
+            continue  # never ran; the unexpected error that set `abort` is raised below
+        elif isinstance(err, CwmsToolsError):
+            # Only a sensor the map never started (per-call deadline spent): the serial
+            # read would have raised this same envelope from `get_value`, so it becomes the
+            # same per-sensor error row.
+            profile.append(_failed_entry(loc, parsed, err))
+        else:  # unexpected: first in depth order among the reads that ran
+            raise err
+    return profile
+
+
 def _require_profile_parent(office: str, name: str, *, use_cache: bool) -> None:
     """An empty profile for a parent id the catalog lacks is `not_found`, not an
     empty success (#163): `gwlw_s1` must not look like a sensor-less string.
@@ -287,16 +346,19 @@ def _profile_entry(
     A per-sensor failure degrades to `value: null` with an `error` code rather
     than failing the whole profile, so one dead sensor doesn't sink the read.
     """
-    entry: dict[str, Any] = {"name": location, "depth": parsed_depth}
     try:
         point = get_value(
-            office, location, parameter, window=window, unit=unit, classify_against_levels=False
+            office,
+            location,
+            parameter,
+            window=window,
+            unit=unit,
+            classify_against_levels=False,
+            sibling_repair=False,  # the row keeps only the error code, never the repair
         )
     except CwmsToolsError as err:
-        entry.update(value=None, timestamp=None, error=err.envelope.code.value)
-        # Internal: read by `get_profile` for its partial reason, then removed.
-        entry["_temporary"] = err.envelope.temporary
-        return entry
+        return _failed_entry(location, parsed_depth, err)
+    entry: dict[str, Any] = {"name": location, "depth": parsed_depth}
     entry.update(
         value=point.get("value"),
         unit=point.get("unit", unit),
@@ -304,6 +366,17 @@ def _profile_entry(
         publisher=point.get("publisher"),
         ts_id=point.get("ts_id"),
     )
+    return entry
+
+
+def _failed_entry(
+    location: str, parsed_depth: dict[str, Any], err: CwmsToolsError
+) -> dict[str, Any]:
+    """The profile row for a sensor whose read failed (`value: null` plus the error code)."""
+    entry: dict[str, Any] = {"name": location, "depth": parsed_depth}
+    entry.update(value=None, timestamp=None, error=err.envelope.code.value)
+    # Internal: read by `get_profile` for its partial reason, then removed.
+    entry["_temporary"] = err.envelope.temporary
     return entry
 
 
