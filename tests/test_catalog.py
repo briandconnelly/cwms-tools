@@ -1057,3 +1057,47 @@ def test_to_geopoint_rejects_non_finite_coordinates(bad) -> None:
     assert catalog._to_geopoint(base) is not None
     assert catalog._to_geopoint({**base, "latitude": bad}) is None
     assert catalog._to_geopoint({**base, "longitude": bad}) is None
+
+
+# --------------------------------------------------------------------------
+# CDA's catalog cursors skip, repeat and leak rows, so a catalog must arrive in
+# one page or be refused.
+# --------------------------------------------------------------------------
+
+_CATALOG_READS = [
+    pytest.param("LOCATIONS", catalog.get_locations_catalog, id="locations"),
+    pytest.param("TIMESERIES", catalog.get_timeseries_catalog, id="timeseries"),
+]
+
+
+@pytest.mark.parametrize(("dataset", "read"), _CATALOG_READS)
+def test_catalog_requests_one_large_page(configured, mocked, dataset, read) -> None:
+    mocked.add(responses.GET, f"{API_ROOT}catalog/{dataset}", json={"entries": [{"name": "A"}]})
+    read("SWT")
+    assert len(mocked.calls) == 1
+    assert mocked.calls[0].request.params["page-size"] == str(catalog.CATALOG_PAGE_SIZE)
+
+
+@pytest.mark.parametrize("cursor", ["cursor", ""], ids=["cursor", "empty-cursor"])
+@pytest.mark.parametrize(("dataset", "read"), _CATALOG_READS)
+def test_catalog_spanning_pages_is_refused_and_not_cached(
+    configured, mocked, dataset, read, cursor
+) -> None:
+    url = f"{API_ROOT}catalog/{dataset}"
+    mocked.add(responses.GET, url, json={"entries": [{"name": "A"}], "next-page": cursor})
+    with pytest.raises(CwmsToolsError) as exc_info:
+        read("SWT")
+    err = exc_info.value.envelope
+    assert err.code is ErrorCode.UPSTREAM_ERROR
+    assert err.temporary is False
+    assert err.source.endpoints_called == [f"/catalog/{dataset}"]
+    assert len(mocked.calls) == 1  # the cursor is never followed
+    # The refusal was not cached: a later complete read succeeds.
+    mocked.replace(responses.GET, url, json={"entries": [{"name": "A"}, {"name": "B"}]})
+    assert len(read("SWT")["entries"]) == 2
+
+
+def test_ts_catalog_only_asks_for_public_series(configured, mocked) -> None:
+    mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json={"entries": []})
+    catalog.get_timeseries_catalog("SWT")
+    assert mocked.calls[0].request.params["timeseries-group-like"] == "DMZ Include List"

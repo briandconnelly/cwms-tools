@@ -210,3 +210,16 @@ def test_ts_catalog_like_limit_boundary_live() -> None:
         # the upstream body. 502/503/504 are retried by cwms-python and would
         # read differently.
         assert "returned 500" in str(exc_info.value)
+
+
+def test_largest_locations_catalog_is_one_page_live() -> None:
+    """NWDM, the largest catalog seen, arrives whole and only holds NWDM rows.
+
+    With CDA's page cursors in play, later pages leaked NWDP rows in and dropped
+    NWDM ones (measured 2026-12-24).
+    """
+    payload = catalog.get_locations_catalog("NWDM", use_cache=False)
+    names = [row["name"] for row in payload["entries"]]
+    assert len(names) > 5000  # past cwms-python's default page size
+    assert len(names) == len(set(names))
+    assert {row["office"] for row in payload["entries"]} == {"NWDM"}
