@@ -285,12 +285,12 @@ def test_deadline_precedence_over_a_cached_answer_is_pinned(
     rows = [{"name": n, "parameters": ["Temp-Water"]} for n in _DEPTH_ORDER[:2]]
     monkeypatch.setattr(catalog, "enrich_locations", lambda office, like=None, use_cache=True: rows)
 
-    def ts_catalog(*, office_id, like=None, include_extents=False):
+    def read_catalog(dataset, *, office_id, like=None, include_extents=False):
         loc = "GWLW_S1-D3,0ft" if "D3," in (like or "") else "GWLW_S1-D13,0ft"
         param = "Temp-Water" if loc == "GWLW_S1-D3,0ft" else "Elev"  # D13: no Temp-Water
-        return type("D", (), {"json": {"entries": [{"name": f"{loc}.{param}.Inst.1Hour.0.X"}]}})
+        return {"entries": [{"name": f"{loc}.{param}.Inst.1Hour.0.X"}]}
 
-    monkeypatch.setattr(catalog.catalog_api, "get_timeseries_catalog", ts_catalog)
+    monkeypatch.setattr(catalog, "_read_catalog", read_catalog)
 
     def fetch_latest(tsid, **_):  # D3's read spends the budget
         expired.set()
@@ -320,7 +320,9 @@ def test_profile_reads_never_fetch_the_office_wide_catalog_for_ghost_sensors(
     full_fetches: list[int] = []
     lock = threading.Lock()
 
-    def ts_catalog(*, office_id, like=None, include_extents=False):
+    def read_catalog(dataset, *, office_id, like=None, include_extents=False):
+        if dataset == "LOCATIONS":
+            return locs
         if like is None:
             with lock:
                 full_fetches.append(1)
@@ -329,12 +331,9 @@ def test_profile_reads_never_fetch_the_office_wide_catalog_for_ghost_sensors(
             entries = [{"name": f"{n}.Temp-Water.Inst.1Hour.0.X"} for n in _NAMES]
         else:  # each sensor's own scoped lookup: no ts ids (ghost)
             entries = []
-        return type("D", (), {"json": {"entries": entries}})
+        return {"entries": entries}
 
-    monkeypatch.setattr(catalog.catalog_api, "get_timeseries_catalog", ts_catalog)
-    monkeypatch.setattr(
-        catalog.catalog_api, "get_locations_catalog", lambda **_: type("D", (), {"json": locs})
-    )
+    monkeypatch.setattr(catalog, "_read_catalog", read_catalog)
     payload = _profile()
     assert [e.get("error") for e in payload["profile"]] == ["ghost_location"] * 3
     assert full_fetches == []
