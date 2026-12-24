@@ -1,24 +1,21 @@
-"""Windowed timeseries fetch with canonical-publisher selection and truncation detection.
+"""Windowed timeseries fetch with canonical-publisher selection.
 
 Wraps `cwms.timeseries.timeseries.get_timeseries` with `multithread=False`
-(we own concurrency at the tool layer — see `core/concurrency.py`) and
-detects the silent truncation at the upstream `page_size=300000` cap.
+(we own concurrency at the tool layer — see `core/concurrency.py`). It follows
+every `/timeseries` page, so a read is either complete or raises; there is no
+upstream row cap to detect (checked live: 342 452 points over two pages).
 """
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import cwms.timeseries.timeseries as ts_api
 
-from cwms_tools.core import catalog, deadline, depth, publishers, timeutil
+from cwms_tools.core import catalog, depth, publishers, timeutil
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, RepairIntent
 from cwms_tools.core.upstream import require_collection, upstream_call
-
-# Upstream wrapper's default page_size for get_timeseries.
-_UPSTREAM_PAGE_SIZE_CAP = 300_000
 
 
 def fetch_window(
@@ -32,8 +29,7 @@ def fetch_window(
     """Fetch a windowed timeseries via cwms-python.
 
     Forces `multithread=False` (the bounded executor at the tool layer owns
-    concurrency) and detects silent truncation at the wrapper's 300 000-point
-    cap so callers can warn agents instead of returning partial data.
+    concurrency).
     """
     with upstream_call("/timeseries", operation="timeseries fetch", page_selector="values"):
         data = ts_api.get_timeseries(
@@ -53,20 +49,6 @@ def fetch_window(
         field="ts_id",
         value=ts_id,
     )
-    truncated = _detect_truncation(payload, requested_end=end)
-    next_begin = _next_begin(payload) if truncated else None
-    if not truncated:
-        truncation_hint = None
-    elif next_begin is not None:
-        truncation_hint = (
-            f"hit upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP}; retry with "
-            "begin_iso=<next_begin> to continue, or narrow the window."
-        )
-    else:
-        truncation_hint = (
-            f"hit upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP} but could not derive a "
-            "continuation timestamp; narrow the window and re-request."
-        )
     return {
         "ts_id": ts_id,
         "office_id": office,
@@ -74,73 +56,8 @@ def fetch_window(
         "begin": begin.isoformat(),
         "end": end.isoformat(),
         "values": _values_from_payload(payload),
-        "truncated": truncated,
-        "next_begin": next_begin,
-        "truncation_hint": truncation_hint,
         "raw": payload,
     }
-
-
-_TAIL_FLOOR = timedelta(hours=1)
-_TAIL_MIN = timedelta(minutes=1)
-_INTERVAL_UNITS = {
-    "Second": timedelta(seconds=1),
-    "Minute": timedelta(minutes=1),
-    "Hour": timedelta(hours=1),
-    "Day": timedelta(days=1),
-    "Week": timedelta(weeks=1),
-    "Month": timedelta(days=31),
-    "Year": timedelta(days=366),
-}
-_INTERVAL_RE = re.compile(r"~?(\d{1,6})(Second|Minute|Hour|Day|Week|Month|Year)s?(?:Local)?")
-
-
-def _interval_span(ts_id: str) -> timedelta | None:
-    """Nominal cadence from the ts_id interval segment (`15Minutes`, `~1Day`), or None
-    when irregular (`0`) or unparseable."""
-    parts = publishers.parse_ts_id(ts_id)
-    if parts is None:
-        return None
-    match = _INTERVAL_RE.fullmatch(parts.interval)
-    if match is None:
-        return None
-    try:
-        span = int(match.group(1)) * _INTERVAL_UNITS[match.group(2)]
-        _ = 3 * span  # the tail sizing multiplies by 3; reject if unrepresentable
-    except OverflowError:
-        return None
-    return span if span > timedelta(0) else None
-
-
-def _tail_windows(ts_id: str, window: timedelta) -> list[timedelta]:
-    """Tail lengths to try, longest first, never longer than the original window.
-
-    The first covers ~3 samples of a known cadence (floor 1 h); the retry is a
-    twelfth of it (floor 1 min), for a series so dense even that truncates.
-    """
-    interval = _interval_span(ts_id)
-    first = max(_TAIL_FLOOR, 3 * interval) if interval is not None else _TAIL_FLOOR
-    first = min(first, window)
-    second = min(max(_TAIL_MIN, first / 12), first)
-    return [first] if second >= first else [first, second]
-
-
-def _truncated_latest_error(ts_id: str) -> CwmsToolsError:
-    return CwmsToolsError.of(
-        ErrorCode.UPSTREAM_ERROR,
-        f"Could not determine the latest value for {ts_id}: the look-back read hit the "
-        f"upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP} points, so its newest points "
-        "were cut off, and a short re-read of the most recent period was also "
-        "truncated or held no value.",
-        field="window_hours",
-        reason=(
-            "Retry with a smaller window_hours, or read a bounded span with "
-            "cwms_get_history (begin_iso/end_iso) and rollup='hourly'."
-        ),
-        temporary=True,
-        retry_after_ms=deadline.TIMEOUT_RETRY_AFTER_MS,
-        endpoints_called=["/timeseries"],
-    )
 
 
 def fetch_latest(
@@ -152,28 +69,12 @@ def fetch_latest(
 ) -> dict[str, Any]:
     """Fetch the most recent observation in the last `window`.
 
-    Returns the highest-timestamp row with `value` populated, or None if the
-    window is empty. A read truncated at the upstream page cap loses its NEWEST
-    points, so its last point is not the latest (#240): a short tail anchored at
-    the original end is re-read instead, and only a complete tail holding a value
-    is accepted. Otherwise a temporary `upstream_error` is raised; a stale point
-    is never returned.
+    `latest` is the highest-timestamp row with `value` populated, or None if the
+    window holds none.
     """
     end = datetime.now(tz=UTC)
-    begin = end - window
-    series = fetch_window(ts_id, office=office, begin=begin, end=end, unit=unit)
-    if not series.get("truncated"):
-        return {**series, "latest": _latest_point(series["values"])}
-    for tail in _tail_windows(ts_id, window):
-        deadline.check()
-        recovered = fetch_window(ts_id, office=office, begin=end - tail, end=end, unit=unit)
-        if recovered.get("truncated"):
-            continue
-        latest = _latest_point(recovered["values"])
-        if latest is not None:
-            return {**recovered, "latest": latest}
-        break  # a complete tail with no value; a shorter one cannot hold more
-    raise _truncated_latest_error(ts_id)
+    series = fetch_window(ts_id, office=office, begin=end - window, end=end, unit=unit)
+    return {**series, "latest": _latest_point(series["values"])}
 
 
 def require_canonical_ts_id(
@@ -320,49 +221,6 @@ def _ghost_location_error(
         repair_intent=intent,
         endpoints_called=list(_GHOST_TRAIL),
     )
-
-
-def _next_begin(payload: dict[str, Any]) -> str | None:
-    """RFC3339 timestamp one millisecond after the latest returned point.
-
-    Used as the `begin` of the next slice when a window truncated at the page
-    cap, so the continuation has no duplicate or skipped seam point (CWMS
-    point timestamps are millisecond-resolution).
-    """
-    values = payload.get("values")
-    if not isinstance(values, list):
-        return None
-    last_ms: int | None = None
-    for row in reversed(values):
-        if isinstance(row, list) and row and isinstance(row[0], (int, float)):
-            last_ms = int(row[0])
-            break
-    if last_ms is None:
-        return None
-    return _ms_to_rfc3339(last_ms + 1)
-
-
-def _detect_truncation(payload: dict[str, Any], *, requested_end: datetime) -> bool:
-    """Flag truncation only when the upstream returned the page-cap count AND
-    the last point timestamp is earlier than the requested end of window.
-
-    The bare row-count check is necessary but not sufficient — many small
-    windows naturally return < 300 000 points; many large windows that we
-    fully fulfill happen to return exactly the cap. We also require a gap
-    between the last returned timestamp and the requested end.
-    """
-    values = payload.get("values")
-    if not isinstance(values, list) or len(values) < _UPSTREAM_PAGE_SIZE_CAP:
-        return False
-    last_ms: int | None = None
-    for row in reversed(values):
-        if isinstance(row, list) and row and isinstance(row[0], (int, float)):
-            last_ms = int(row[0])
-            break
-    if last_ms is None:
-        return True  # cap-sized response with no parseable timestamp; safer to flag
-    last_dt = datetime.fromtimestamp(last_ms / 1000, tz=UTC)
-    return last_dt < requested_end
 
 
 def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:

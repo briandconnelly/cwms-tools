@@ -54,8 +54,7 @@ CURSOR=$(echo "$RESULT" | python -c "import sys,json; print(json.load(sys.stdin)
 cwms-tools --machine place search "Reservoir" --office NWDM --cursor "$CURSOR"
 ```
 
-`value history` returns at most 5,000 raw points per response (the CDA
-upstream separately truncates at 300 000), so even a year of hourly data needs
+`value history` returns at most 5,000 raw points per response, so even a year of hourly data needs
 more than one call. When a response is cut short it sets `next_begin`. Pass it as `--begin` on the next call to continue the window without
 overlap or gap:
 

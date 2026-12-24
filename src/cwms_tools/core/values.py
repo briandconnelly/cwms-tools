@@ -34,11 +34,10 @@ from cwms_tools.core.models import Rollup
 ROLLUP_MODES: tuple[str, ...] = tuple(r.value for r in Rollup)
 
 #: Hard cap on raw points returned in `values` under `rollup='raw'` (the
-#: default). The upstream 300 000-point page cap (`core.timeseries`) only
-#: bounds upstream fetch size, not response size — a naive default call over
-#: a long window on a 15-minute series can still return tens of thousands of
-#: rows, a context bomb for the caller (#66). `value_count` still reports the
-#: true (uncapped) count fetched; only the `values` array is capped.
+#: default). A naive default call over a long window on a 15-minute series can
+#: otherwise return tens of thousands of rows, a context bomb for the caller
+#: (#66). `value_count` still reports the true (uncapped) count fetched; only
+#: the `values` array is capped.
 MAX_RAW_HISTORY_POINTS = 5_000
 
 # How long the threshold/status lookup is allowed to take before the caller
@@ -157,8 +156,9 @@ def get_value(
         "level_lookup_status": level_lookup_status,
         "thresholds_unresolved": thresholds_unresolved,
         "level_lookup_temporary": level_lookup_temporary,
-        "truncated": series.get("truncated", False),
-        "truncation_hint": series.get("truncation_hint"),
+        # Kept for the response contract: a latest-value read is always complete.
+        "truncated": False,
+        "truncation_hint": None,
     }
 
 
@@ -493,36 +493,24 @@ def get_history(
         "rollup": rollup,
         "value_count": len(values),
         "summary": _summarize(values),
-        "truncated": series.get("truncated", False),
-        "truncation_hint": series.get("truncation_hint"),
-        "next_begin": series.get("next_begin"),
+        "truncated": False,
+        "truncation_hint": None,
+        "next_begin": None,
     }
     if rollup == "raw":
-        upstream_truncated = series.get("truncated", False)
-        capped, cap_truncated, cap_next_begin = _cap_raw_points(values)
-        response["values"] = capped
-        if cap_truncated:
-            # The local response cap is always tighter than the upstream
-            # page cap (MAX_RAW_HISTORY_POINTS << 300 000), so it takes
-            # precedence over series["truncated"]/next_begin when it fires:
-            # the caller needs to resume right after the last point actually
-            # returned, not after whatever the upstream fetch covered.
+        response["values"], capped, next_begin = _cap_raw_points(values)
+        if capped:
             response["truncated"] = True
-            response["next_begin"] = cap_next_begin
-            response["truncation_hint"] = _raw_cap_truncation_hint(
-                upstream_truncated=upstream_truncated, next_begin=cap_next_begin
-            )
+            response["next_begin"] = next_begin
+            response["truncation_hint"] = _raw_cap_truncation_hint(next_begin)
     else:
         # Rolled-up: omit the raw points (the whole point is fewer rows) and
         # return the per-bucket aggregates instead.
-        # Buckets align to begin's fixed UTC offset (#266), and so does a
-        # continuation `next_begin`, so following it keeps the same frame.
+        # Buckets align to begin's fixed UTC offset (#266).
         assert bucket_tz is not None
         response["values"] = []
         response["buckets"] = _bucketize(values, rollup, bucket_tz)
         response["bucket_offset"] = _format_offset(bucket_tz)
-        if response["next_begin"]:
-            response["next_begin"] = _in_offset(response["next_begin"], bucket_tz)
     return response
 
 
@@ -560,19 +548,10 @@ def _format_offset(tz: timezone) -> str:
     return f"{sign}{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-def _rfc3339(dt: datetime, *, ms: bool = False) -> str:
-    """RFC3339 in `dt`'s own offset, `Z` for UTC; optional millisecond precision."""
-    text = dt.isoformat(timespec="milliseconds" if ms else "seconds")
+def _rfc3339(dt: datetime) -> str:
+    """RFC3339 in `dt`'s own offset, `Z` for UTC, to the second."""
+    text = dt.isoformat(timespec="seconds")
     return text[:-6] + "Z" if text.endswith("+00:00") else text
-
-
-def _in_offset(timestamp: str, tz: timezone) -> str:
-    """Re-encode an RFC3339 instant in `tz`, keeping millisecond precision."""
-    try:
-        dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except ValueError:
-        return timestamp
-    return _rfc3339(dt.astimezone(tz), ms=dt.microsecond != 0)
 
 
 def _cap_raw_points(
@@ -589,9 +568,9 @@ def _cap_raw_points(
     don't displace genuinely-earliest data ahead of the cap.
 
     Returns `(points, was_capped, next_begin)`. `next_begin` is one
-    millisecond after the last *returned* point's timestamp (mirroring
-    `core.timeseries._next_begin`'s seam-avoidance), so a follow-up call
-    with `begin_iso=next_begin` has no duplicate or skipped point. It is
+    millisecond after the last *returned* point's timestamp (CWMS timestamps
+    are millisecond-resolution), so a follow-up call with
+    `begin_iso=next_begin` has no duplicate or skipped point. It is
     `None` only when every kept point lacks a parseable timestamp.
     """
     if len(values) <= MAX_RAW_HISTORY_POINTS:
@@ -614,32 +593,12 @@ def _next_begin_from_points(points: list[dict[str, Any]]) -> str | None:
     return None
 
 
-def _raw_cap_truncation_hint(*, upstream_truncated: bool, next_begin: str | None) -> str:
+def _raw_cap_truncation_hint(next_begin: str | None) -> str:
     """Build the `truncation_hint` for a raw-mode response the local cap trimmed.
 
-    Three cases: the upstream fetch was also clipped (rollup can't recover
-    full-window coverage — see `get_history`'s docstring); a continuation
-    timestamp is available (the common case); or, only when every kept point
-    lacked a parseable timestamp, no continuation timestamp exists at all.
+    `next_begin` is None only when every kept point lacked a parseable
+    timestamp, so there is no continuation to offer.
     """
-    if upstream_truncated:
-        # The upstream fetch itself was clipped at its page cap before
-        # reaching the requested window end, so `summary` (and any
-        # `rollup='hourly'/'daily'` retry) can only ever cover that fetched
-        # prefix, not the full requested window — don't claim otherwise.
-        base = (
-            f"response capped at {MAX_RAW_HISTORY_POINTS} raw points, and the "
-            "upstream fetch itself hit its page cap before reaching the "
-            "requested window end — `summary` reflects only the fetched "
-            "prefix, not the full requested window."
-        )
-        continuation = (
-            "Retry with begin_iso=<next_begin> and repeat until `truncated` "
-            "is false to cover the rest."
-            if next_begin is not None
-            else "No continuation timestamp could be derived; narrow the window and re-request."
-        )
-        return f"{base} {continuation}"
     if next_begin is not None:
         return (
             f"response capped at {MAX_RAW_HISTORY_POINTS} raw points; retry "
