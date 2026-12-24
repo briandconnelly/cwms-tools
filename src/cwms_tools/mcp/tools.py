@@ -569,8 +569,7 @@ def register_value_tools(mcp: FastMCP) -> None:
             "5,000 (30 days of 15-minute data is ~2,900 points, ~220 KB); for "
             "windows longer than about two days use 'hourly' or 'daily' — "
             "per-bucket min/max/mean/count in `buckets`, "
-            "exempt from the raw "
-            "cap (the upstream fetch cap can still apply; see `truncated`). "
+            "exempt from the raw cap. "
             "`summary` is always present (null only when the window has no numeric "
             "observations).",
         ] = Rollup.RAW,
@@ -588,11 +587,9 @@ def register_value_tools(mcp: FastMCP) -> None:
         that are exempt from that cap; buckets align to begin_iso's UTC offset
         (`bucket_offset`), fixed across DST (-08:00 = PST days). `summary` is
         always present (null only when the window has no numeric
-        observations). If `truncated`, check `truncation_hint`: a local
-        raw-point cap still covers the full window (rollup gives a complete
-        summary), but an upstream fetch cap means `summary`/
-        `buckets` cover only the fetched prefix — continue via `next_begin`
-        until `truncated` is false.
+        observations). `truncated` means only the raw-point cap trimmed
+        `values`: `summary` still covers the full window. Continue via
+        `next_begin`, or use a rollup.
         """
         try:
             begin = values.parse_rfc3339(begin_iso, field="begin_iso")

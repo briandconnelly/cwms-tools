@@ -302,7 +302,6 @@ def test_fetch_window_empty_body_raises(configured, mocked, status) -> None:
     # Control: a real empty window is an empty observation window, not an error.
     result = timeseries.fetch_window(TS_ID, office="SWT", begin=BEGIN, end=END)
     assert result["values"] == []
-    assert result["truncated"] is False
 
 
 @EMPTY_BODIES

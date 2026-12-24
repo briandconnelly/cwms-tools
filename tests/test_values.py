@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import cwms
 import pytest
@@ -433,58 +434,6 @@ def test_get_history_rollup_bucket_mode_not_subject_to_raw_cap(configured) -> No
     assert len(payload["buckets"]) > 0
 
 
-def test_get_history_local_cap_does_not_overclaim_when_upstream_also_truncated(
-    configured, monkeypatch
-) -> None:
-    """When the upstream fetch itself was already clipped at its page cap
-    (before reaching the requested window end), the local response cap also
-    fires (5,000 << 300,000) and takes precedence for `next_begin` — but the
-    hint must NOT claim that switching to `rollup='hourly'/'daily'` would
-    cover the full requested window, since `summary`/`buckets` are computed
-    from that same upstream-clipped fetch, not the full window (#66)."""
-    monkeypatch.setattr(
-        values.timeseries,
-        "require_canonical_ts_id",
-        lambda *a, **k: "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev",
-    )
-    cap = values.MAX_RAW_HISTORY_POINTS
-    total = cap + 500
-    start = datetime(2026, 5, 1, tzinfo=UTC)
-    fetched_values = [
-        {
-            "timestamp": (start + timedelta(minutes=i)).isoformat().replace("+00:00", "Z"),
-            "value": float(i),
-            "quality": 0,
-        }
-        for i in range(total)
-    ]
-    fake_series = {
-        "unit": "ft",
-        "begin": start.isoformat(),
-        "end": (start + timedelta(days=365)).isoformat(),
-        "values": fetched_values,
-        "truncated": True,  # upstream page cap fired before reaching requested end
-        "next_begin": "2099-01-01T00:00:00Z",  # upstream's own (less precise) continuation
-        "truncation_hint": "hit upstream page cap of 300000; retry with begin_iso=<next_begin>.",
-    }
-    monkeypatch.setattr(values.timeseries, "fetch_window", lambda *a, **k: fake_series)
-
-    payload = values.get_history(
-        "SWT", "FOSS", "Elev", begin=start, end=start + timedelta(days=365)
-    )
-
-    assert payload["truncated"] is True
-    assert len(payload["values"]) == cap
-    assert payload["value_count"] == total
-    # The local cap's next_begin (right after the last RETURNED point) takes
-    # precedence over the upstream fetch's own (coarser) next_begin.
-    assert payload["next_begin"] != "2099-01-01T00:00:00Z"
-    hint = payload["truncation_hint"]
-    assert hint is not None
-    assert "not the full requested window" in hint
-    assert "rollup" not in hint  # must not promise a rollup retry recovers full coverage
-
-
 def test_get_history_raw_cap_sorts_out_of_order_points_before_capping(
     configured, monkeypatch
 ) -> None:
@@ -852,52 +801,80 @@ def test_get_profile_rejects_non_positive_window(configured, hours) -> None:
 
 
 # --------------------------------------------------------------------------
-# next_begin continuation timestamp
+# A long read is complete: cwms-python follows every /timeseries page, so no
+# row count means "truncated". Only the raw response cap trims.
 # --------------------------------------------------------------------------
 
+#: More rows than cwms-python's 300 000-row page, which used to be read as a cut.
+_LONG_READ = 300_001
 
-def test_fetch_window_emits_next_begin_when_truncated(monkeypatch):
-    from cwms_tools.core import timeseries
 
-    cap = timeseries._UPSTREAM_PAGE_SIZE_CAP
-    last_ms = 1_700_000_000_000
-    values_data = [[last_ms - (cap - 1 - i) * 60000, float(i), 0] for i in range(cap)]
-    payload = {"values": values_data, "units": "ft"}
+def _stub_long_read(monkeypatch, *, end: datetime) -> None:
+    """A complete read whose last sample falls a few minutes before `end`."""
+    last_ms = int((end - timedelta(minutes=7)).timestamp() * 1000)
+    rows = [[last_ms - i * 60_000, float(i), 0] for i in reversed(range(_LONG_READ))]
 
-    class _Resp:
-        json = payload
-
-    monkeypatch.setattr(timeseries.ts_api, "get_timeseries", lambda **kw: _Resp())
-    out = timeseries.fetch_window(
-        "t",
-        office="NWDM",
-        begin=datetime(2026, 1, 1, tzinfo=UTC),
-        end=datetime(2099, 1, 1, tzinfo=UTC),  # far future forces truncation
-        unit="EN",
+    resp = SimpleNamespace(json={"values": rows, "units": "ft"})
+    monkeypatch.setattr(values.timeseries.ts_api, "get_timeseries", lambda **kw: resp)
+    monkeypatch.setattr(
+        values.timeseries,
+        "require_canonical_ts_id",
+        lambda *a, **k: "FOSS.Elev.Inst.1Minute.0.Ccp-Rev",
     )
-    assert out["truncated"] is True
-    expected = datetime.fromtimestamp((last_ms + 1) / 1000, tz=UTC)
-    assert out["next_begin"] == expected.isoformat().replace("+00:00", "Z")
 
 
-def test_fetch_window_next_begin_none_when_not_truncated(monkeypatch):
-    from cwms_tools.core import timeseries
-
-    payload = {"values": [[1_700_000_000_000, 1.0, 0]], "units": "ft"}
-
-    class _Resp:
-        json = payload
-
-    monkeypatch.setattr(timeseries.ts_api, "get_timeseries", lambda **kw: _Resp())
-    out = timeseries.fetch_window(
-        "t",
-        office="NWDM",
-        begin=datetime(2026, 1, 1, tzinfo=UTC),
-        end=datetime(2026, 1, 2, tzinfo=UTC),
-        unit="EN",
+def test_long_rollup_is_not_reported_as_truncated(configured, monkeypatch) -> None:
+    end = datetime(2026, 5, 1, tzinfo=UTC)
+    _stub_long_read(monkeypatch, end=end)
+    payload = values.get_history(
+        "SWT", "FOSS", "Elev", begin=end - timedelta(days=365), end=end, rollup="daily"
     )
-    assert out["truncated"] is False
-    assert out["next_begin"] is None
+    assert payload["value_count"] == _LONG_READ
+    assert payload["truncated"] is False
+    assert payload["truncation_hint"] is None
+    assert payload["next_begin"] is None
+
+
+def test_long_raw_read_blames_only_the_response_cap(configured, monkeypatch) -> None:
+    end = datetime(2026, 5, 1, tzinfo=UTC)
+    _stub_long_read(monkeypatch, end=end)
+    payload = values.get_history(
+        "SWT", "FOSS", "Elev", begin=end - timedelta(days=365), end=end, rollup="raw"
+    )
+    assert payload["truncated"] is True
+    assert len(payload["values"]) == values.MAX_RAW_HISTORY_POINTS
+    assert "rollup" in payload["truncation_hint"]  # a rollup does cover the full window
+
+
+def test_long_look_back_reads_the_latest_value_once(configured, monkeypatch) -> None:
+    _stub_long_read(monkeypatch, end=datetime.now(tz=UTC))
+    reads = []
+    stub = values.timeseries.ts_api.get_timeseries
+    monkeypatch.setattr(
+        values.timeseries.ts_api, "get_timeseries", lambda **kw: reads.append(kw) or stub(**kw)
+    )
+    payload = values.get_value("SWT", "FOSS", "Elev", window=timedelta(hours=8784))
+    assert payload["value"] == 0.0  # the newest row
+    assert payload["truncated"] is False
+    assert len(reads) == 1
+
+
+def test_fetch_window_follows_every_timeseries_page(configured) -> None:
+    """The premise of the tests above, through the real cwms-python pager."""
+    begin = datetime(2026, 5, 1, tzinfo=UTC)
+    ms = int(begin.timestamp() * 1000)
+    page = {"units": "ft", "value-columns": []}
+    with responses.RequestsMock() as mocked:
+        url = f"{API_ROOT}timeseries"
+        mocked.add(responses.GET, url, json={**page, "values": [[ms, 1.0, 0]], "next-page": "p2"})
+        mocked.add(responses.GET, url, json={**page, "values": [[ms + 60_000, 2.0, 0]]})
+        out = values.timeseries.fetch_window(
+            "FOSS.Elev.Inst.1Minute.0.Ccp-Rev",
+            office="SWT",
+            begin=begin,
+            end=begin + timedelta(hours=1),
+        )
+    assert [v["value"] for v in out["values"]] == [1.0, 2.0]
 
 
 def test_get_value_normalizes_office_case_and_rejects_unknown_office(
@@ -1474,36 +1451,6 @@ def test_raw_history_has_no_bucket_offset(configured) -> None:
         end=datetime(2026, 5, 18, tzinfo=PST),
     )
     assert "bucket_offset" not in payload
-
-
-def test_rollup_next_begin_keeps_begin_offset(configured, monkeypatch) -> None:
-    """A continuation stays in the request's offset so the next page buckets alike."""
-    from cwms_tools.core import timeseries
-
-    monkeypatch.setattr(
-        timeseries, "require_canonical_ts_id", lambda *a, **k: "X.Elev.Inst.1Hour.0.V"
-    )
-    monkeypatch.setattr(
-        timeseries,
-        "fetch_window",
-        lambda *a, **k: {
-            "values": [{"timestamp": "2026-11-29T09:00:00Z", "value": 1.0}],
-            "unit": "ft",
-            "begin": "2026-11-29T00:00:00-08:00",
-            "end": "2026-12-01T00:00:00-08:00",
-            "truncated": True,
-            "next_begin": "2026-11-29T09:00:00.001Z",
-        },
-    )
-    payload = values.get_history(
-        "SWT",
-        "X",
-        "Elev",
-        begin=datetime(2026, 11, 29, tzinfo=PST),
-        end=datetime(2026, 12, 1, tzinfo=PST),
-        rollup="daily",
-    )
-    assert payload["next_begin"] == "2026-11-29T01:00:00.001-08:00"
 
 
 def test_rollup_rejects_sub_minute_offset() -> None:
