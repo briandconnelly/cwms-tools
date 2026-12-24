@@ -135,33 +135,6 @@ def test_catalog_parsers_distinguish_empty_from_unrecognized() -> None:
         assert parse("<html>") is None
 
 
-@CATALOGS
-@EMPTY_BODIES
-def test_catalog_empty_later_page_raises_temporary(configured, mocked, fetch, path, status) -> None:
-    """An empty body on page 2+ makes cwms-python index `{}` by its selector;
-    the KeyError must surface as an envelope, not a raw exception."""
-    url = f"{API_ROOT}{path}"
-    mocked.add(responses.GET, url, json={"entries": [{"name": "FOSS"}], "next-page": "p2"})
-    mocked.add(responses.GET, url, body="", status=status)
-    with pytest.raises(CwmsToolsError) as ex_info:
-        fetch("SWT")
-    env = ex_info.value.envelope
-    assert env.code is ErrorCode.UPSTREAM_ERROR
-    assert env.temporary is True
-    assert "empty page" in env.message
-    assert env.source.endpoints_called == [f"/{path}"]
-    assert _calls_to(mocked, path) == 2
-
-
-def test_catalog_pages_merge_when_every_page_is_real(configured, mocked) -> None:
-    """Control for the paging test: two real pages merge and cache."""
-    url = f"{API_ROOT}catalog/LOCATIONS"
-    mocked.add(responses.GET, url, json={"entries": [{"name": "A"}], "next-page": "p2"})
-    mocked.add(responses.GET, url, json={"entries": [{"name": "B"}]})
-    payload = catalog.get_locations_catalog("SWT")
-    assert [r["name"] for r in payload["entries"]] == ["A", "B"]
-
-
 @pytest.mark.parametrize("page_selector", [None, "entries"], ids=["unpaged", "paged"])
 def test_upstream_call_only_translates_the_page_selector_key_error(page_selector) -> None:
     with pytest.raises(KeyError), upstream_call("/x", operation="op", page_selector=page_selector):

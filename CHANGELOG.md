@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Large office catalogs are now complete. CDA's catalog page cursors skip rows and
+  return rows from other offices, so offices with more than 5000 locations or
+  timeseries (NWDM, NWDP and SWT) could miss places or list ones they do not own.
+  Each catalog is now read in one page, and a catalog too large for that fails with
+  `upstream_error` instead of returning partial data. Cached catalogs are refetched
+  once after upgrading.
 - Reads of 300,000 or more points are no longer mistaken for truncated ones.
   `cwms_get_history` and `cwms-tools value history` reported `truncated: true`
   with a `next_begin` on complete rollups, and `cwms_get_value` with a long
