@@ -100,11 +100,11 @@
     },
     {
       "name": "cwms_get_value",
-      "description": "Latest observation for a parameter at a place."
+      "description": "Latest value for a parameter at a place."
     },
     {
       "name": "cwms_get_history",
-      "description": "Read observations across a bounded time window."
+      "description": "Read a series across a bounded time window."
     },
     {
       "name": "cwms_get_profile",

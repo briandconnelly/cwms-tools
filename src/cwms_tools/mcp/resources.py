@@ -226,7 +226,8 @@ def capability_contract_payload() -> dict[str, Any]:
         ),
         "does_not": [
             "Write, store, or delete any CWMS data.",
-            "Retrieve forecasts.",
+            "Read the CDA forecast endpoints (specs, instances).",
+            "Verify that a selected timeseries is observed data (see data_provenance).",
             "Serve USGS, NOAA, or any non-CWMS data sources.",
             "Decode DSS or XML forecast file attachments.",
             "Pre-warm caches or scan the catalog in the background.",
@@ -260,8 +261,16 @@ def capability_contract_payload() -> dict[str, Any]:
                 "cwms_get_value | cwms_get_history",
             ],
             "one_shot": "cwms_get_value",
-            "not_available": "Forecasts (see does_not).",
+            "not_available": "Forecast endpoints and attachments (see does_not, data_provenance).",
         },
+        "data_provenance": (
+            "cwms_get_value, cwms_get_history and cwms_get_profile read an ordinary "
+            "timeseries chosen by parameter and publisher rank. CWMS can store "
+            "computed or forecast values in such a series, and its provenance is not "
+            "verified here: check the returned ts_id (its type and version segments) "
+            "and publisher before calling a value observed. On cwms_get_profile, "
+            "ts_id needs detail=full."
+        ),
         # Latency class is agent-selection guidance same as description/error
         # codes: a tool moving from cached/local to network/slow changes
         # whether an agent should call it eagerly, so it must move the

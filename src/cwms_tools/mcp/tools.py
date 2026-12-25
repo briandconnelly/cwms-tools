@@ -498,11 +498,12 @@ def register_value_tools(mcp: FastMCP) -> None:
         ] = False,
         detail: Detail = Detail.SUMMARY,
     ) -> ValueWithContextResponse | ErrorRef:
-        """Latest observation for a parameter at a place.
+        """Latest value for a parameter at a place.
 
         Value-only and fast by default; `with_status=true` adds a
         threshold lookup (value kept on timeout) and carries `status_class`/
-        `thresholds_active`. Auto-selects the canonical timeseries id.
+        `thresholds_active`. Auto-selects the timeseries by publisher rank; observed,
+        computed or forecast origin is not verified (check `ts_id`, `publisher`).
         """
         try:
             window = timeutil.window_from_hours(window_hours)
@@ -575,10 +576,12 @@ def register_value_tools(mcp: FastMCP) -> None:
         ] = Rollup.RAW,
         detail: Detail = Detail.SUMMARY,
     ) -> HistoryResponse | ErrorRef:
-        """Read observations across a bounded time window.
+        """Read a series across a bounded time window.
 
         For a value series over time; for latest value + status, use
-        `cwms_get_value` instead (cheaper).
+        `cwms_get_value` instead (cheaper). Auto-selects the timeseries by
+        publisher rank; observed, computed or forecast origin is not verified
+        (check `ts_id`, `publisher`).
 
         Read `summary` for "how has X changed". For windows longer than about
         two days use `rollup='hourly'` or `'daily'`: `'raw'` returns every point
@@ -659,7 +662,8 @@ def register_value_tools(mcp: FastMCP) -> None:
         For a vertical profile (e.g. water-temperature stratification);
         replaces one `cwms_get_value` call per depth. A dead sensor
         degrades to `value: null` + `error` rather than failing the whole
-        profile; when none match, `note` explains recovery.
+        profile; when none match, `note` explains recovery. Observed, computed
+        or forecast origin is not verified (check each `publisher`).
         """
         try:
             window = timeutil.window_from_hours(window_hours)

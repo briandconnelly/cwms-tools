@@ -33,9 +33,10 @@ from cwms_tools.core.offices import nw_rollup_target
 app = typer.Typer(
     name="value",
     help=(
-        "Read CWMS observations: the latest value (fast value-only by default) "
-        "and a windowed history. Use `--with-status` on `get` to classify "
-        "against applicable thresholds."
+        "Read CWMS timeseries: the latest value (fast value-only by default) "
+        "and a windowed history. The series is chosen by publisher rank; whether it is "
+        "observed, computed or forecast is not verified (check `ts_id` and `publisher`). "
+        "Use `--with-status` on `get` to classify against applicable thresholds."
     ),
     no_args_is_help=True,
 )
@@ -120,7 +121,7 @@ def get(
         ),
     ] = Detail.SUMMARY,
 ) -> None:
-    """Get the latest observation for one or more place/parameters.
+    """Get the latest value for one or more place/parameters.
 
     Default path is value-only and fast. Pass `--with-status` to also
     classify against applicable thresholds (adds a lookup; big offices often hit the
