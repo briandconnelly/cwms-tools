@@ -5,7 +5,7 @@ metadata:
     github-ref: refs/heads/main
     github-repo: https://github.com/briandconnelly/skill-agent-friendly-mcp
     github-repo-id: "1494213544"
-    github-tree-sha: 182420e1ad0c347b4895dc9ea6ff21d43d5a7da9
+    github-tree-sha: 14f3c950e0cc7b9c305bf931f7087528af230839
 name: agent-friendly-mcp
 ---
 # Agent-Friendly MCP
@@ -119,7 +119,7 @@ Prefer a rule id over a section reference when you mean one specific rule; [`tes
 | §5 | Prompts | Advisory orchestration scaffolding only — reference tools by name, never redefine their contract. | ex§5 |
 | §6 | Failure Recovery | Stable symbolic codes, field-level feedback, explicit retryability, repair hints naming real callable surfaces. | ex§6 |
 | §7 | Long-Running Operations | Choose blocking / progress / task-augmented deliberately; declare duration and timeout; recover via the native task lifecycle with a labeled fallback. | ex§11 |
-| §8 | Token Efficiency | Concise default with a `detail` toggle; native list methods paginate with `nextCursor` (omission = done) and carry honest `ttlMs`/`cacheScope`, while a tool's own result payload may use a documented `has_more` convention; explicit truncation with a repair hint; identifiers chosen by role. | ex§2 |
+| §8 | Token Efficiency | Concise default with a `detail` toggle; native list methods paginate with `nextCursor` (omission = done) and carry honest `ttlMs`/`cacheScope`, while a tool's own result payload may use a documented `has_more` convention; explicit truncation with a repair hint; a bound on any single field that can grow without limit; concise rows that keep the identifiers follow-on calls take; identifiers chosen by role. | ex§2, ex§2b |
 | §9 | Versioning | Publish a capability fingerprint where target clients cache or pin the surface; deterministic list ordering; native list-changed notifications; discoverable deprecation. | ex§9, ex§9a |
 
 ## Workflow

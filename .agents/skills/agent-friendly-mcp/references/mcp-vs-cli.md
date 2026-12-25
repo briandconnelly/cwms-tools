@@ -52,7 +52,7 @@ If the surface is small, the operations are obvious, and the agent's environment
 
 **Cost.** Weaker discoverability when the capability count grows; less ergonomic in chat UIs that don't expose a shell to the model.
 Read-only vs destructive distinctions live in conventions and exit codes rather than typed annotations.
-Defer to the **agent-friendly-cli** skill for detailed CLI guidance.
+If an **agent-friendly-cli** skill is available in your environment, use it for detailed CLI guidance.
 
 ## Decision Hinges
 

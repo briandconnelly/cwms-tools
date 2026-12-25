@@ -9,6 +9,7 @@ Use these as concrete shapes to mimic — not as schemas to copy verbatim.
 - [1. Namespaced tool schema](#1-namespaced-tool-schema)
 - [2. Structured tool response](#2-structured-tool-response)
 - [2a. Dispatched-but-unconfirmed mutation result](#2a-dispatched-but-unconfirmed-mutation-result)
+- [2b. One oversized field in a record](#2b-one-oversized-field-in-a-record)
 - [3. Resource index entry](#3-resource-index-entry)
 - [4. Resource body with chunking](#4-resource-body-with-chunking)
 - [5. Prompt scaffold](#5-prompt-scaffold)
@@ -118,12 +119,14 @@ Concise (default, `detail: "summary"`):
   "messages": [
     {
       "ts": "1714600000.001200",
+      "channel_id": "C0123ABCD",
       "channel": "#deploys",
       "author": "alice",
       "preview": "Deploy started for api@v2.4.1"
     },
     {
       "ts": "1714600055.001300",
+      "channel_id": "C0123ABCD",
       "channel": "#deploys",
       "author": "deploy-bot",
       "preview": "All services green."
@@ -181,7 +184,9 @@ Detail (`detail: "full"`):
 }
 ```
 
-What to notice: the concise fields are a strict subset of the detailed fields — `preview` stays present in both modes, so one parser handles both, and detail adds the raw domain IDs (`channel_id`, `author_id`, `client_msg_id`), the full `text` and `blocks`, `reactions`, `permalink`, plus null-valued fields.
+What to notice: the concise fields are a strict subset of the detailed fields — `preview` stays present in both modes, so one parser handles both, and detail adds `author_id`, `client_msg_id`, the full `text` and `blocks`, `reactions`, `permalink`, plus null-valued fields.
+The concise rows keep `channel_id` beside the `#deploys` label (`[8.follow-on-ids]`): `slack_send_message` (ex§1) takes `channel_id` and `thread_ts` to reply to a listed message, and the label does not satisfy its schema, so a concise row without the id would cost a second call to recover it.
+`author_id` stays in detail because no call in this catalog takes it to act on a message — `slack_lookup_user` resolves the `author` handle; a catalog with a tool that took a user id would keep it in the concise rows too.
 Both modes return the same two messages in the same order with the same cursor: the detail toggle changes field density, never row count (§8) — a mode that returned fewer rows would be a second contract, not a detail level.
 Pagination and truncation are distinct signals carried together: `has_more`/`next_cursor` continue the walk page by page, while `truncated: true` says the walk will stop at the 500-item cap even though ~3210 messages match — and the `truncation_hint` names the repair (`since=` or `query=`) so the agent doesn't have to guess.
 On clients that support it, deliver this payload as `structuredContent` paired with a published `outputSchema`; the same JSON shape goes in `content` as a textual fallback for clients that do not.
@@ -207,6 +212,59 @@ The block is the **`structuredContent` payload only**, without the surrounding t
 
 What to notice: `command_sent` and `status` make dispatch and application separately observable, so a verification timeout can return this same shape rather than a plain failure — "never landed" and "unconfirmed" stay distinguishable, and the agent reconciles via `follow_up` instead of blind-retrying a non-idempotent action.
 `follow_up.tool` is a registered `tools/list` name with literally callable `arguments` — the same `{next_step, tool, arguments, alternative}` shape as §6 `repair` (`alternative` is optional and, per the §6 presence convention, omitted here rather than sent as `null`), not a second convention.
+
+## 2b. One oversized field in a record
+
+A `detail: "full"` result from `slack_list_messages` in which one message body is far larger than the rest. *Demonstrates `[8.field-bounds]`: a per-field maximum that holds in every mode, a marker on the item, and a callable that returns the rest.*
+The row cap and the cursor in ex§2 do nothing for this case: the page holds one message, and that message alone is the problem.
+
+The `outputSchema` fragment for the three fields involved names the maximum and the callable once:
+
+```json
+{
+  "text": {
+    "type": "string",
+    "maxLength": 4000,
+    "description": "Message body, capped at 4,000 characters in every detail mode. When `text_truncated` is true, read the whole body with `slack_get_message(channel_id, ts)`."
+  },
+  "text_truncated": {
+    "type": "boolean",
+    "description": "Present and true only when `text` was cut at the cap; absent when `text` is the whole body."
+  },
+  "text_chars": {
+    "type": "integer",
+    "description": "Length of the whole body in characters. Present only when `text_truncated` is true."
+  }
+}
+```
+
+The `structuredContent` payload, with `blocks`, `reactions`, and the null-valued fields of ex§2 omitted for focus:
+
+```json
+{
+  "messages": [
+    {
+      "ts": "1714600120.001400",
+      "channel_id": "C0123ABCD",
+      "channel": "#deploys",
+      "author_id": "U07DEPLOYBOT",
+      "author": "deploy-bot",
+      "preview": "Rollback log for api@v2.4.1: step 1 of 212, draining api-7f9c",
+      "text": "Rollback log for api@v2.4.1: step 1 of 212, draining api-7f9c … (the first 4,000 characters of the body, elided here)",
+      "text_truncated": true,
+      "text_chars": 38412,
+      "permalink": "https://slack.com/archives/C0123ABCD/p1714600120001400"
+    }
+  ],
+  "has_more": false
+}
+```
+
+What to notice: `text_truncated` sits on the item, and the top-level `truncated` of ex§2 is absent — the result set is whole, one field in it is not, and the two signals stay separate so an agent can tell a short list from a cut field.
+`text_chars` lets the agent decide whether the remaining 34,412 characters are worth a call before it makes one.
+The cut removed no identifier: `channel_id` and `ts` are exactly the arguments `slack_get_message` takes (`[8.follow-on-ids]`).
+The callable is named once, in the schema description, not repeated in every item (`[8.ap-fixed-prose]`).
+A body that can exceed what any single result should carry — an export, a file — is a resource link instead (ex§13).
 
 ## 3. Resource index entry
 
