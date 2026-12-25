@@ -16,7 +16,7 @@ from cwms_tools import __version__ as PKG_VERSION
 from cwms_tools.cli.commands.env import READ_VARS, SECRET_VARS
 from cwms_tools.cli.render import emit
 from cwms_tools.core import fingerprint as fp
-from cwms_tools.core import timeutil
+from cwms_tools.core import places, timeutil
 from cwms_tools.core.errors import ErrorCode, exit_code_for
 from cwms_tools.mcp.resources import RESOURCE_INVENTORY, TOOL_INVENTORY
 
@@ -203,7 +203,14 @@ def _commands() -> list[dict[str, Any]]:
                     ),
                 ),
                 _opt("--parameter", "string", help="Filter to a published parameter."),
-                _opt("--limit", "integer", default=50, help="Results per page, 1 to 200."),
+                _opt(
+                    "--limit",
+                    "integer",
+                    default=50,
+                    minimum=1,
+                    maximum=places.MAX_PAGE_LIMIT,
+                    help="Results per page, 1 to 200 (invalid_field outside).",
+                ),
                 _opt("--cursor", "string", help="Pagination cursor from prior next_cursor."),
                 _opt("--detail", "string", default="summary", enum=["summary", "full"]),
             ],
@@ -217,10 +224,9 @@ def _commands() -> list[dict[str, Any]]:
                 "wrapper_bug",
             ),
             "notes": (
-                "Default --limit=50 caps result count to keep responses small "
-                "on broad queries; the maximum is 200, else `invalid_field`. Response carries "
-                "`has_more`/`next_cursor`/`total_count` when the cap is reached "
-                "(fully pageable — `truncated` stays false). A response with no "
+                "`--limit` is the page size. `has_more`/`next_cursor` mark that more "
+                "rows remain; `total_count` is always the full match count "
+                "(`truncated` stays false). A response with no "
                 "match that has data and no `repair_hint` carries `scope_note`: "
                 "only `offices_searched` were searched, so it is not proof the "
                 "place is absent from CWMS; widen with `--office` (codes and "
@@ -321,7 +327,14 @@ def _commands() -> list[dict[str, Any]]:
                         "PROJECT follows the catalog, not /projects."
                     ),
                 ),
-                _opt("--limit", "integer", default=50, help="Results per page, 1 to 200."),
+                _opt(
+                    "--limit",
+                    "integer",
+                    default=50,
+                    minimum=1,
+                    maximum=places.MAX_PAGE_LIMIT,
+                    help="Results per page, 1 to 200 (invalid_field outside).",
+                ),
                 _opt("--cursor", "string", help="Pagination cursor from prior next_cursor."),
             ],
             "error_codes": _errs(
@@ -334,10 +347,9 @@ def _commands() -> list[dict[str, Any]]:
                 "wrapper_bug",
             ),
             "notes": (
-                "Default --limit=50 caps result count; the maximum is 200, else `invalid_field`. "
-                "Response carries `has_more`/`next_cursor`/`total_count`/"
-                "`truncation_hint` when capped (fully pageable — `truncated` "
-                "stays false)."
+                "`--limit` is the page size. When `has_more` is true the response "
+                "carries `next_cursor` and `truncation_hint`; `total_count` is always "
+                "the full match count (`truncated` stays false)."
             ),
         },
         # Value tools (M5).

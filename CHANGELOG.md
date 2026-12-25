@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compared because a unit is missing or different (#277).
 - **Breaking:** `limit` on `cwms_search_places`, `cwms_browse_region`, `place search` and
   `region browse` must be 1 to 200. `0` no longer means unlimited: on a large office that
-  returned up to 40 MB. Other values are `invalid_field` (negative ones were
-  `usage_error`), with a ready-to-run retry. To read everything, follow `next_cursor`
+  returned up to 40 MB. Integers out of range are `invalid_field` (negative
+  ones were `usage_error`), with a ready-to-run retry. To read everything, follow `next_cursor`
   (#232).
 - Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
   imply that every value is an observation. The tools do not read CDA's forecast

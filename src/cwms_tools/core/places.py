@@ -85,8 +85,12 @@ def _validate_state_code(state: str) -> str:
     return state.strip().upper()
 
 
-def _validate_limit(limit: int) -> None:
-    """Refuse a page size outside 1..`MAX_PAGE_LIMIT` before any upstream work (#232)."""
+def validate_limit(limit: int) -> None:
+    """Refuse a page size outside 1..`MAX_PAGE_LIMIT` before any upstream work (#232).
+
+    The MCP handlers also call this before queueing, so a busy worker pool cannot turn
+    a bad limit into a timeout.
+    """
     if type(limit) is int and 1 <= limit <= MAX_PAGE_LIMIT:
         return
     raise CwmsToolsError.of(
@@ -186,9 +190,10 @@ def search_places(
     path alike; unresolved barren rows there can be absent from both `results`
     and the count.
 
-    `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. Anything
-    else is `invalid_field` (#232). It bounds the response, not the upstream
-    work: every page needs the searched offices' matches ranked first.
+    `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. An
+    integer out of range is `invalid_field` (#232). It bounds the response,
+    not the work behind it: every page gathers and ranks all matches again,
+    from cached catalogs when they are still fresh.
 
     Pagination: when the result set exceeds `limit`, the response sets
     `has_more: true` and returns an opaque `next_cursor` — `total_count`
@@ -201,7 +206,7 @@ def search_places(
     catalog that shifted) raises an `invalid_cursor` error — restart
     without `cursor`.
     """
-    _validate_limit(limit)
+    validate_limit(limit)
 
     state_code = _normalize_state_arg(state, office=office)
     # `state` joins the hash only when set, so a state-free search keeps its
@@ -1206,14 +1211,15 @@ def browse_region(
     queries. Co-location is computed across the office's full catalog before
     bbox filtering so siblings outside the bbox can still be flagged.
 
-    `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. Anything else
-    is `invalid_field` (#232). It bounds the response, not the upstream work:
-    every page needs the whole office enriched and sorted (cached between
-    pages). When rows remain the response carries `has_more: true`, `total_count`,
-    `next_cursor`, and a `truncation_hint`. `truncated` stays `false`: every
-    row beyond `limit` is still reachable via `next_cursor`, so it's never
-    "unrecoverable" for this tool (#73). Data-bearing rows sort ahead of
-    ghosts so a capped browse keeps the useful records.
+    `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. An integer
+    out of range is `invalid_field` (#232). It bounds the response, not the work
+    behind it: every page enriches and sorts the whole office again, from
+    cached catalogs when they are still fresh. When rows remain the
+    response carries `has_more: true`, `total_count`, `next_cursor`, and a
+    `truncation_hint`. `truncated` stays `false`: every row beyond `limit` is
+    still reachable via `next_cursor`, so it's never "unrecoverable" for this
+    tool (#73). Data-bearing rows sort ahead of ghosts so a short page keeps
+    the useful records.
 
     Pass the opaque `next_cursor` from a prior response as `cursor` to fetch
     the next page. The cursor encodes the request fingerprint; passing a cursor
@@ -1231,7 +1237,7 @@ def browse_region(
     rows with no kind never match). It reflects the catalog's classification,
     not membership in `/projects`. An empty/blank `kind` is a usage error.
     """
-    _validate_limit(limit)
+    validate_limit(limit)
 
     norm_kind = _normalize_kind(kind)
     # Validate before any upstream work (the office-directory call) and use the

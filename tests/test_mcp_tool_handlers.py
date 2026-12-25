@@ -622,7 +622,8 @@ def test_search_places_tool_exposes_cursor_in_schema():
 )
 def test_error_responses_carry_source_fingerprint(configured, tool, args) -> None:
     """M9 envelope rule applies to errors too: source.fingerprint on every response,
-    including the pre-_safe guard paths (bad RFC3339, partial bbox, negative limit)."""
+    including the pre-_safe guard paths (bad RFC3339, partial bbox) and the limit
+    check that `_safe` runs before queueing."""
     server = build_server()
     result = _call(server, tool, args)
     payload = _branch(result.structured_content)

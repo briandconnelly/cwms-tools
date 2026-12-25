@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
-from cwms_tools.core import places
+from cwms_tools.core import concurrency, places
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.mcp.server import build_server
 from tests.surface_harness import cli, mcp
 
 ROWS = 450
@@ -144,3 +146,30 @@ def test_core_itself_has_no_unlimited_path(no_upstream, call, limit) -> None:
     with pytest.raises(CwmsToolsError) as exc:
         call(limit)
     assert exc.value.envelope.code is ErrorCode.INVALID_FIELD
+
+
+@both
+def test_mcp_refuses_a_bad_limit_without_queueing(
+    no_upstream, monkeypatch, argv, tool, args
+) -> None:
+    """On a saturated pool, queued work times out as `upstream_error` before core runs."""
+
+    async def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("an invalid limit must not take a worker")
+
+    monkeypatch.setattr(concurrency, "run_sync", boom)
+    error = mcp(tool, {**args, "limit": 0})["error"]
+    assert error["code"] == "invalid_field"
+    assert error["repair"]["arguments"]["limit"] == 200
+
+
+@both
+def test_both_schemas_publish_the_bounds(argv, tool, args) -> None:
+    command = next(
+        c for c in cli(["schema"])["commands"] if c["path"] == "cwms-tools " + " ".join(argv[:2])
+    )
+    option = next(o for o in command["options"] if o["name"] == "--limit")
+    tools = {t.name: t for t in asyncio.run(build_server().list_tools())}
+    published = tools[tool].parameters["properties"]["limit"]
+    for schema in (option, published):
+        assert (schema["minimum"], schema["maximum"], schema["default"]) == (1, 200, 50)
