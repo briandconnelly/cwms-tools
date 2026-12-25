@@ -226,7 +226,7 @@ def test_describe_place_falls_back_when_location_is_not_a_project(configured, mo
 
 
 def test_describe_place_falls_back_when_project_lookup_is_other_4xx(configured, mocked) -> None:
-    """Any 4xx that isn't 404 becomes a `project_lookup_4xx` partial. Surfaces
+    """A 4xx other than 404, 408 and 429 becomes a `project_lookup_4xx` partial. Surfaces
     the upstream status so the agent can decide whether to dig further."""
     mocked.add(
         responses.GET,

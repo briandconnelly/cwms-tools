@@ -412,7 +412,7 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
             "stable, cached), project_lookup_empty (project null; upstream sent an "
             "empty body — transient and not cached, so a retry may succeed), "
             "project_lookup_temporary (project null; upstream timed out or rate-limited "
-            "the lookup, see `upstream_status` — not cached; wait, then retry), "
+            "the lookup — not cached; wait, then retry), "
             "lock_lookup_failed."
         ),
     )
