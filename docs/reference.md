@@ -135,11 +135,14 @@ advertises no `listChanged` or `resources.subscribe` and does not serve
 
 ### Resources
 
-- `cwms://capabilities`: server version, fingerprint, tools, and resources.
+- `cwms://capabilities`: server version, fingerprint and what it covers, tools, resources,
+  protocol revisions, the per-call deadline, and cache and cursor behavior.
 - `cwms://offices`: valid office codes, with NW rollup guidance.
 - `cwms://overview`: index of bundled CWMS overview sections.
-- `cwms://overview/{section_id}{?detail}`: summary or full section body.
-- `cwms://overview/{section_id}/chunk/{chunk_id}`: one large-section chunk.
+- `cwms://overview/{section_id}{?detail}`: summary, or with `detail=full` the section body.
+  A large section returns its first chunk; follow `next_chunk_id` through the chunk resource.
+- `cwms://overview/{section_id}/chunk/{chunk_id}`: one large-section chunk,
+  with the section title and summary, and `next_chunk_id` until the last chunk.
 
 ## Environment variables
 

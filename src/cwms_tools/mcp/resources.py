@@ -11,7 +11,7 @@ from typing import Any
 
 from cwms_tools import ISSUES_URL
 from cwms_tools import __version__ as PKG_VERSION
-from cwms_tools.core import fingerprint, offices, overview
+from cwms_tools.core import deadline, fingerprint, offices, overview
 from cwms_tools.core._workarounds import active_workarounds
 from cwms_tools.core.errors import ErrorCode
 from cwms_tools.core.session import current_config
@@ -116,11 +116,12 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     ],
     # Per-office failures are absorbed into coverage.offices_error_skipped rather
     # than failing the call, so this tool returns a result (with coverage) instead
-    # of an error.code in normal operation. The exception: an explicit `offices`
+    # of an error.code in normal operation. The exceptions: the per-call deadline
+    # passing in the executor queue (`upstream_error`, #286), and an explicit `offices`
     # list in which every code fails validation raises — `ghost_office` (with a
     # rollup repair) if any code is an NW district stub (#183), else
     # `invalid_field` (#163).
-    "cwms_publishers_for_parameter": ["ghost_office", "invalid_field"],
+    "cwms_publishers_for_parameter": ["ghost_office", "invalid_field", "upstream_error"],
     "cwms_get_overview_section": ["invalid_field", "not_found", "usage_error"],
     # offices_payload() degrades upstream fetch / cache failures to the documented
     # fallback slice with partial: true; the only producer error path is the per-call
@@ -211,7 +212,8 @@ def capability_contract_payload() -> dict[str, Any]:
     purpose: `fingerprint`/`fingerprint_scope` (the hash we're computing),
     `prerequisites.api_root`/`user_agent` and the `fastmcp` diagnostics block
     (runtime-resolved, not source-controlled prose), and `active_workarounds`
-    (environment-detected, not agent-selection guidance). A prose rewrite to
+    (environment-detected, not agent-selection guidance). `compute()` hashes
+    `api_root`, `user_agent` and the workarounds separately. A prose rewrite to
     anything below — e.g. `does_not` or `error_handling` — changes what an
     agent decides to do next, so it must move the fingerprint.
     """
@@ -271,6 +273,58 @@ def capability_contract_payload() -> dict[str, Any]:
             "verified here: check the returned ts_id (its type and version segments) "
             "and publisher before calling a value observed. On cwms_get_profile, "
             "ts_id needs detail=full."
+        ),
+        "protocol": {
+            "verified_revisions": ["2026-07-28", "2025-11-25"],
+            "transports": ["stdio", "streamable-http"],
+            "negotiation": (
+                "Per connection, on either transport: 2026-07-28 is sessionless "
+                "(server/discover), 2025-11-25 uses the initialize handshake. Older "
+                "handshake revisions are not tested."
+            ),
+        },
+        "fingerprint_covers": (
+            "More than schemas, despite the `fingerprint_scope` name. Included: tool and "
+            "resource definitions with their descriptions, error codes, the server "
+            "instructions, the static guidance in this resource and in cwms://offices, the "
+            "bundled overview document, the CLI contract, the cwms-tools and cwms-python "
+            "versions, the FastMCP version this release was verified against, active "
+            "workarounds, and deployment settings (API root, User-Agent, connection pool "
+            "size, whether an operator email is set). Not included: CWMS data, cache "
+            "contents, timeout overrides, and the installed FastMCP version. Two "
+            "deployments of one release can therefore differ."
+        ),
+        "read_only_hint": (
+            "readOnlyHint is true on every tool: none changes CWMS data. Tools that read "
+            "CWMS may still create or update this server's own on-disk cache of catalogs, "
+            "place metadata, offices and levels. Timeseries values are not cached."
+        ),
+        "call_deadline": {
+            "default_seconds": deadline.DEFAULT_DEADLINE_S,
+            "env": "CWMS_TOOLS_DEADLINE",
+            "applies_to": (
+                "Each call to a tool that reads CWMS, and each cwms://offices read: queueing, "
+                "requests and retries together. Not cwms_get_overview_section, which is "
+                "local. The operator may have changed the default."
+            ),
+            "on_expiry": (
+                "Usually `upstream_error` with `temporary: true` and a `retry_after_ms`. "
+                "Tools that report partial results may return those instead."
+            ),
+        },
+        "pagination": (
+            "cwms_search_places and cwms_browse_region return `next_cursor` while "
+            "`has_more` is true. A cursor has no fixed expiry and stores no rows: each call "
+            "rebuilds the result, from cached catalogs when they are fresh. Repeat the "
+            "original arguments with `cursor` added (`limit` and `detail` may change); a "
+            "search cursor keeps the offices page one searched. The call returns "
+            "`invalid_cursor` if the query or filters differ, if the rebuilt result has "
+            "different places or a different order (in a search over many offices, one "
+            "failing or recovering between pages can cause this), or if such a search needs "
+            "more uncached catalogs than one call may read. Restart without `cursor`. If the "
+            "result cannot be rebuilt, the call returns that failure instead, such as "
+            "`upstream_error`. Changes that keep the same places in the same order are not "
+            "detected."
         ),
         # Latency class is agent-selection guidance same as description/error
         # codes: a tool moving from cached/local to network/slow changes
@@ -418,9 +472,15 @@ def capabilities_payload() -> dict[str, Any]:
         "version": PKG_VERSION,
         "fingerprint": fp,
         "fingerprint_scope": fingerprint.FINGERPRINT_SCOPE,
+        "fingerprint_covers": contract["fingerprint_covers"],
         "description": contract["description"],
         "does_not": contract["does_not"],
         "first_call": contract["first_call"],
+        "data_provenance": contract["data_provenance"],
+        "protocol": contract["protocol"],
+        "read_only_hint": contract["read_only_hint"],
+        "call_deadline": contract["call_deadline"],
+        "pagination": contract["pagination"],
         "prerequisites": {
             "auth": contract["auth"],
             "api_root": cfg.api_root,
@@ -535,21 +595,32 @@ def overview_section_payload(
 
 
 def overview_chunk_payload(section_id: str, chunk_id: str) -> dict[str, Any] | None:
-    """Fetch one chunk of a section body by stable chunk id."""
+    """Fetch one chunk of a section body by stable chunk id.
+
+    `title` and `summary` are the section's; `next_chunk_id` is present only when
+    `has_more` is true.
+    """
     section = overview.get_section(section_id)
     if section is None:
         return None
-    chunk = section.get_chunk(chunk_id)
-    if chunk is None:
+    chunks = section.chunks()
+    index = next((i for i, c in enumerate(chunks) if c.chunk_id == chunk_id), None)
+    if index is None:
         return None
-    return {
+    chunk = chunks[index]
+    payload: dict[str, Any] = {
         "section_id": section.section_id,
+        "title": section.title,
+        "summary": section.summary,
         "chunk_id": chunk.chunk_id,
         "byte_range": list(chunk.byte_range),
         "sha256": chunk.sha256,
         "has_more": chunk.has_more,
         "body": chunk.text,
     }
+    if chunk.has_more:
+        payload["next_chunk_id"] = chunks[index + 1].chunk_id
+    return payload
 
 
 __all__ = [

@@ -99,9 +99,11 @@ The server exposes task-level tools:
 | `cwms_list_parameters` | Parameters published at a location, grouped by publisher. |
 | `cwms_get_value` | The latest value, optionally with threshold status. |
 | `cwms_get_history` | Values across a bounded time window. |
+| `cwms_get_profile` | A depth profile of one parameter from the sensors on one string. |
 | `cwms_browse_region` | One office's locations, filtered by state, bounding box or kind. |
 | `cwms_publishers_for_parameter` | Publishers reporting a parameter across offices. |
 | `cwms_get_overview_section` | Sections of the bundled CWMS orientation guide. |
+| `cwms_list_offices` | USACE office codes, with guidance on which ones publish data. |
 
 ## Use from the command line
 

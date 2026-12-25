@@ -9,14 +9,15 @@ A stable SHA-256 over the inputs documented in the plan's §Discovery contract:
    descriptions
 5. The error-code enum
 6. The bundled cwms-overview.md SHA-256
-7. The configured CDA API root
+7. The session config: CDA API root, User-Agent, connection-pool size, and whether an
+   operator email is set (never the address)
 8. The CLI command/flag/exit-code contract
 9. The FastMCP runtime baseline (verified_against version, VERIFIED/FALLBACKS keys)
 10. The static agent-facing capability prose (`capability_contract`: what the
     server does/does not do, error-handling and response-shape guidance,
     deprecation policy — everything in `capabilities_payload()` except values
     that are either circular (the fingerprint itself) or runtime-volatile
-    (`api_root`, installed versions, already covered by inputs 1/2/9)
+    (`api_root`, already covered by input 7; installed versions, by 1/2/9)
 11. The FastMCP server `instructions` string (#71 — a prose rewrite to either
     of these that changes agent behavior must move the fingerprint, not just
     input/output schemas)
