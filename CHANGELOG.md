@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used to process any size. Split the window, or go from hourly to daily buckets (#278).
 - `level_lookup_status` has a new value, `unresolved`: thresholds exist, but none could be
   compared because a unit is missing or different (#277).
+- **Breaking:** `limit` on `cwms_search_places`, `cwms_browse_region`, `place search` and
+  `region browse` must be 1 to 200. `0` no longer means unlimited: on a large office that
+  returned up to 40 MB. Integers out of range are `invalid_field` (negative
+  ones were `usage_error`), with a ready-to-run retry. Follow `next_cursor` for the
+  remaining rows; a search that skipped offices still needs its `repair_hint` (#232).
 - Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
   imply that every value is an observation. The tools do not read CDA's forecast
   endpoints, but a series they select may hold computed or forecast values (#281).

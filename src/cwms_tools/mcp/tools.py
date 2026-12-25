@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
+from pydantic import Field
 
 from cwms_tools.core import (
     concurrency,
@@ -62,6 +63,8 @@ from cwms_tools.mcp.contract import canonical_fingerprint
 from cwms_tools.mcp.output_schema import iserror_output_schema
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from fastmcp import FastMCP
 
 #: Shared param prose (#67): defined once so every tool's copy stays in sync
@@ -196,6 +199,11 @@ def iserror_aware(fn):
     return wrapper
 
 
+#: Published, not enforced by pydantic: `places.validate_limit` answers out-of-range
+#: values with the structured `invalid_field` envelope instead of a protocol error.
+_LIMIT_BOUNDS: dict[str, Any] = {"minimum": 1, "maximum": places.MAX_PAGE_LIMIT}
+
+
 def register_place_tools(mcp: FastMCP) -> None:
     """Register the place-related tools on the FastMCP server."""
 
@@ -238,9 +246,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         ] = None,
         limit: Annotated[
             int,
-            "Result cap (default 50; 0 = no cap). When hit, sets `total_count`/"
-            "`has_more`/`next_cursor` for the next page (fully pageable — "
-            "`truncated` stays false).",
+            Field(
+                description="Page size, 1 to 200. When rows remain, sets `has_more`/"
+                "`next_cursor` for the next page (`truncated` stays false).",
+                json_schema_extra=_LIMIT_BOUNDS,
+            ),
         ] = places.DEFAULT_SEARCH_LIMIT,
         cursor: Annotated[str | None, _CURSOR_HINT] = None,
         detail: Detail = Detail.SUMMARY,
@@ -253,17 +263,15 @@ def register_place_tools(mcp: FastMCP) -> None:
 
         Data-bearing records sort first; ghosts carry `data_at` hints.
         """
-        if limit < 0:
-            return error_ref(_negative_limit_error(limit))
-        effective_limit = None if limit == 0 else limit
         raw = await _safe(
             places.search_places,
             query,
             office=office,
             state=state,
             parameter=parameter,
-            limit=effective_limit,
+            limit=limit,
             cursor=cursor,
+            _precheck=lambda: places.validate_limit(limit),
             _repair_call=(
                 "cwms_search_places",
                 {
@@ -398,9 +406,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         ] = None,
         limit: Annotated[
             int,
-            "Result cap (default 50; 0 = no cap). Data-bearing rows sort ahead "
-            "of ghosts. When hit, sets `has_more`/`next_cursor` (fully "
-            "pageable — `truncated` stays false).",
+            Field(
+                description="Page size, 1 to 200. Data-bearing rows sort ahead of ghosts. When "
+                "rows remain, sets `has_more`/`next_cursor` (`truncated` stays false).",
+                json_schema_extra=_LIMIT_BOUNDS,
+            ),
         ] = places.DEFAULT_BROWSE_LIMIT,
         cursor: Annotated[str | None, _CURSOR_HINT] = None,
         detail: Detail = Detail.SUMMARY,
@@ -431,17 +441,15 @@ def register_place_tools(mcp: FastMCP) -> None:
             )
         if south is not None and west is not None and north is not None and east is not None:
             bbox = BBox(south=south, west=west, north=north, east=east)
-        if limit < 0:
-            return error_ref(_negative_limit_error(limit))
-        effective_limit = None if limit == 0 else limit
         raw = await _safe(
             places.browse_region,
             office=office,
             bbox=bbox,
             state=state,
             kind=kind,
-            limit=effective_limit,
+            limit=limit,
             cursor=cursor,
+            _precheck=lambda: places.validate_limit(limit),
             _repair_call=(
                 "cwms_browse_region",
                 {
@@ -748,23 +756,12 @@ def register_publisher_tools(mcp: FastMCP) -> None:
 # `shaping.shape_*_detail(...)` directly.
 
 
-def _negative_limit_error(limit: int) -> CwmsToolsError:
-    """Usage error for a negative `limit`. Validated in the handler because the
-    core raises a plain `ValueError` that `_safe` (CwmsToolsError-only) won't catch."""
-    return CwmsToolsError.of(
-        ErrorCode.USAGE_ERROR,
-        "limit must be a non-negative integer (0 means no cap).",
-        field="limit",
-        value=limit,
-        reason="Pass limit=0 for no cap, or any non-negative integer.",
-    )
-
-
 async def _safe(
     fn,
     *args,
     _repair_call: tuple[str, dict[str, Any]] | None = None,
     _field_names: dict[str, str] | None = None,
+    _precheck: Callable[[], None] | None = None,
     **kwargs,
 ) -> dict[str, Any] | ErrorRef:
     """Run a sync core function on the bounded executor; surface known errors structured.
@@ -786,8 +783,13 @@ async def _safe(
     this tool's real argument name), applied before the generic
     `surface_field_name` translation (e.g. `office_id` -> `offices` for the
     tool whose argument is `offices`).
+
+    `_precheck` is argument validation to run before queueing, so a busy
+    executor cannot time out a call that was never valid.
     """
     try:
+        if _precheck is not None:
+            _precheck()
         with deadline.scope():
             return await concurrency.run_sync(fn, *args, **kwargs)
     except CwmsToolsError as err:

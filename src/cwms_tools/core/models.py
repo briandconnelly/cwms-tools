@@ -339,9 +339,9 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
             "through the rest via `has_more`/`next_cursor` instead."
         ),
     )
-    limit: int | None = Field(
-        default=None,
-        description="The applied result cap (null means no cap).",
+    limit: int = Field(
+        default=50,
+        description="The applied page size.",
     )
     has_more: bool = Field(
         default=False,
@@ -503,9 +503,9 @@ class BrowseRegionResponse(CompactDumpMixin, BaseModel):
             "through the rest via `has_more`/`next_cursor` instead."
         ),
     )
-    limit: int | None = Field(
-        default=None,
-        description="The applied result cap (null means no cap).",
+    limit: int = Field(
+        default=50,
+        description="The applied page size.",
     )
     truncation_hint: str | None = Field(
         default=None,

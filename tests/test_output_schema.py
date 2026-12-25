@@ -93,15 +93,15 @@ def test_compact_error_schema_source_fields_match_source_info() -> None:
     [
         CwmsToolsError.of(ErrorCode.NOT_FOUND, "no such place"),
         CwmsToolsError.of(
-            ErrorCode.USAGE_ERROR,
-            "bad limit",
+            ErrorCode.INVALID_FIELD,
+            "limit must be from 1 to 200.",
             field="limit",
-            value=-1,
-            reason="use a non-negative integer",
+            value=0,
+            reason="Follow `next_cursor`.",
             repair=RepairHint(
-                next_step="retry_with_valid_limit",
+                next_step="page_with_cursor",
                 tool="cwms_search_places",
-                arguments={"query": "x"},
+                arguments={"query": "x", "limit": 200},
             ),
         ),
         CwmsToolsError.of(

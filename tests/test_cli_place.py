@@ -452,7 +452,7 @@ def test_place_search_accepts_cursor(monkeypatch):
     captured = {}
 
     def fake_search(
-        query, *, office=None, state=None, parameter=None, limit=None, cursor=None, use_cache=True
+        query, *, office=None, state=None, parameter=None, limit=50, cursor=None, use_cache=True
     ):
         captured["cursor"] = cursor
         return {

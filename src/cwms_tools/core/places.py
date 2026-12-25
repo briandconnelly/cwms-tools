@@ -21,11 +21,16 @@ from cwms_tools.core import (
     projects,
     publishers,
 )
-from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairIntent
 from cwms_tools.core.geo import BBox, GeoPoint, filter_by_bbox
 
 DEFAULT_SEARCH_LIMIT: int = 50
 DEFAULT_BROWSE_LIMIT: int = 50
+
+#: Most rows one search or browse page returns (#232). Measured 2026-12-24 at 200 rows,
+#: full detail: 160-475 KB in SWT, NWDP, SAM, MVS and LRN. It bounds rows, not bytes:
+#: `co_located` has no cap, and NWDM pages reach 3 MB where rows list 700 siblings.
+MAX_PAGE_LIMIT: int = 200
 
 
 def _fanout_budget() -> int:
@@ -80,13 +85,31 @@ def _validate_state_code(state: str) -> str:
     return state.strip().upper()
 
 
+def validate_limit(limit: int) -> None:
+    """Refuse a page size outside 1..`MAX_PAGE_LIMIT` before any upstream work (#232).
+
+    The MCP handlers also call this before queueing, so a busy worker pool cannot turn
+    a bad limit into a timeout.
+    """
+    if type(limit) is int and 1 <= limit <= MAX_PAGE_LIMIT:
+        return
+    raise CwmsToolsError.of(
+        ErrorCode.INVALID_FIELD,
+        f"limit must be from 1 to {MAX_PAGE_LIMIT}.",
+        field="limit",
+        value=limit,
+        reason="No single call returns every row. Follow `next_cursor` while `has_more` is true.",
+        repair_intent=RepairIntent("page_with_cursor", {"limit": MAX_PAGE_LIMIT}),
+    )
+
+
 def search_places(
     query: str,
     *,
     office: str | list[str] | None = None,
     state: str | None = None,
     parameter: str | None = None,
-    limit: int | None = DEFAULT_SEARCH_LIMIT,
+    limit: int = DEFAULT_SEARCH_LIMIT,
     cursor: str | None = None,
     use_cache: bool = True,
 ) -> dict[str, Any]:
@@ -167,10 +190,10 @@ def search_places(
     path alike; unresolved barren rows there can be absent from both `results`
     and the count.
 
-    `limit` caps the number of results returned (default 50). Broad
-    searches can return hundreds of rows on a big office; the cap
-    prevents flooding the caller. Set `limit=None` (or `limit=0` on the
-    CLI) to return every match.
+    `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. An
+    integer out of range is `invalid_field` (#232). It bounds the response,
+    not the work behind it: every page gathers and ranks all matches again,
+    from cached catalogs when they are still fresh.
 
     Pagination: when the result set exceeds `limit`, the response sets
     `has_more: true` and returns an opaque `next_cursor` — `total_count`
@@ -181,14 +204,9 @@ def search_places(
     still reachable via `next_cursor`, so it never means "unrecoverable"
     for this tool (#73). A stale cursor (changed query/parameter, or a
     catalog that shifted) raises an `invalid_cursor` error — restart
-    without `cursor`. `limit=None` (or `limit=0` on the CLI) returns all
-    results and never paginates; passing `cursor` together with an
-    unlimited limit is rejected as `invalid_cursor`.
+    without `cursor`.
     """
-    if limit is not None and limit < 0:
-        raise ValueError("limit must be a non-negative integer or None")
-    if limit == 0:
-        limit = None  # 0 means "no cap"; normalize so pagination math is well-defined
+    validate_limit(limit)
 
     state_code = _normalize_state_arg(state, office=office)
     # `state` joins the hash only when set, so a state-free search keeps its
@@ -211,7 +229,6 @@ def search_places(
         # so it never starts discovery on its own (#231).
         discover=bool(query.strip()),
         cursor=cursor,
-        limit=limit,
         req=req,
         use_cache=use_cache,
     )
@@ -249,25 +266,21 @@ def search_places(
         pagination.ensure_order(decoded, order=order)
 
     next_cursor: str | None = None
-    if limit is None:
-        page = enriched[offset:]
-        has_more = False
-    else:
-        next_offset = offset + limit
-        page = enriched[offset:next_offset]
-        has_more = next_offset < total_count
-        if has_more:
-            next_cursor = pagination.encode_cursor(
-                {
-                    "v": pagination.CURSOR_VERSION,
-                    "kind": "search_places",
-                    "off": next_offset,
-                    "req": req,
-                    "offices": offices_searched,
-                    "total": total_count,
-                    "order": order,
-                }
-            )
+    next_offset = offset + limit
+    page = enriched[offset:next_offset]
+    has_more = next_offset < total_count
+    if has_more:
+        next_cursor = pagination.encode_cursor(
+            {
+                "v": pagination.CURSOR_VERSION,
+                "kind": "search_places",
+                "off": next_offset,
+                "req": req,
+                "offices": offices_searched,
+                "total": total_count,
+                "order": order,
+            }
+        )
 
     results = [
         {
@@ -583,7 +596,6 @@ def _resolve_scope(
     office: str | list[str] | None,
     discover: bool,
     cursor: str | None,
-    limit: int | None,
     req: str,
     use_cache: bool,
 ) -> tuple[
@@ -652,13 +664,6 @@ def _resolve_scope(
             cold_discovery,
         )
 
-    if limit is None:
-        # `cursor` implies paged access; an unlimited limit (None / CLI 0)
-        # would slice a tail subset yet report has_more=false — contradictory.
-        raise pagination.invalid_cursor(
-            "cursor pagination requires a positive limit; omit `cursor` to fetch all results",
-            offending_value=cursor[: pagination.CURSOR_ECHO_MAX],
-        )
     decoded = pagination.decode_cursor(cursor)
     # Cheap checks BEFORE upstream fan-out: kind, request hash, offset shape,
     # and a bounded/typed office set (a forged cursor must not widen the fan-out).
@@ -1196,7 +1201,7 @@ def browse_region(
     bbox: BBox | None = None,
     state: str | None = None,
     kind: str | None = None,
-    limit: int | None = DEFAULT_BROWSE_LIMIT,
+    limit: int = DEFAULT_BROWSE_LIMIT,
     cursor: str | None = None,
     use_cache: bool = True,
 ) -> dict[str, Any]:
@@ -1206,14 +1211,15 @@ def browse_region(
     queries. Co-location is computed across the office's full catalog before
     bbox filtering so siblings outside the bbox can still be flagged.
 
-    `limit` caps the number of results (default 50). A no-filter browse of a
-    large office can return thousands of rows; the cap keeps the response
-    bounded. Set `limit=None` (or `limit=0` on the CLI) for no cap. When the
-    cap kicks in the response carries `has_more: true`, `total_count`,
-    `next_cursor`, and a `truncation_hint`. `truncated` stays `false`: every
-    row beyond `limit` is still reachable via `next_cursor`, so it's never
-    "unrecoverable" for this tool (#73). Data-bearing rows sort ahead of
-    ghosts so a capped browse keeps the useful records.
+    `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. An integer
+    out of range is `invalid_field` (#232). It bounds the response, not the work
+    behind it: every page enriches the whole office and sorts all its matches
+    again, from cached catalogs when they are still fresh. When rows remain the
+    response carries `has_more: true`, `total_count`, `next_cursor`, and a
+    `truncation_hint`. `truncated` stays `false`: every row beyond `limit` is
+    still reachable via `next_cursor`, so it's never "unrecoverable" for this
+    tool (#73). Data-bearing rows sort ahead of ghosts so a short page keeps
+    the useful records.
 
     Pass the opaque `next_cursor` from a prior response as `cursor` to fetch
     the next page. The cursor encodes the request fingerprint; passing a cursor
@@ -1231,10 +1237,7 @@ def browse_region(
     rows with no kind never match). It reflects the catalog's classification,
     not membership in `/projects`. An empty/blank `kind` is a usage error.
     """
-    if limit is not None and limit < 0:
-        raise ValueError("limit must be a non-negative integer or None")
-    if limit == 0:
-        limit = None  # 0 means "no cap"
+    validate_limit(limit)
 
     norm_kind = _normalize_kind(kind)
     # Validate before any upstream work (the office-directory call) and use the
@@ -1247,13 +1250,6 @@ def browse_region(
     decoded: dict[str, Any] | None = None
     offset = 0
     if cursor is not None:
-        if limit is None:
-            # `cursor` implies paged access; an unlimited limit (None / CLI 0)
-            # would slice a tail subset yet report has_more=false — contradictory.
-            raise pagination.invalid_cursor(
-                "cursor pagination requires a positive limit; omit `cursor` to fetch all results",
-                offending_value=cursor[: pagination.CURSOR_ECHO_MAX],
-            )
         decoded = pagination.decode_cursor(cursor)
         offset = pagination.validate_continuation(decoded, kind="browse_region", req=req)
 
@@ -1271,14 +1267,10 @@ def browse_region(
     if decoded is not None:
         pagination.ensure_total(decoded, total=total_count)  # catalog-shift guard
         pagination.ensure_order(decoded, order=order)  # legacy cursors lack `order`
-    if limit is None:
-        rows = rows[offset:]
-        has_more = False
-    else:
-        rows = rows[offset : offset + limit]
-        has_more = offset + limit < total_count
+    rows = rows[offset : offset + limit]
+    has_more = offset + limit < total_count
     next_cursor: str | None = None
-    if has_more and limit is not None:
+    if has_more:
         next_cursor = pagination.encode_cursor(
             {
                 "v": pagination.CURSOR_VERSION,
@@ -1344,7 +1336,7 @@ def browse_region(
     if has_more:
         response["truncation_hint"] = (
             f"returned {len(rows)} of {total_count}; fetch the next page with the "
-            "`next_cursor`, or pass --limit 0 for all rows"
+            "`next_cursor`, or narrow the filters"
         )
     return response
 
