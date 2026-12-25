@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import math
 import re
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
 import fastmcp
 from fastmcp import FastMCP
 from fastmcp.exceptions import McpError, ValidationError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 if TYPE_CHECKING:
@@ -44,9 +44,11 @@ from cwms_tools.core.models import (
 from cwms_tools.mcp.contract import canonical_fingerprint
 from cwms_tools.mcp.output_schema import iserror_output_schema
 from cwms_tools.mcp.resources import (
+    CAPABILITIES_SECTION,
     SERVER_NAME,
     SERVER_TITLE,
     capabilities_payload,
+    capabilities_section_payload,
     offices_payload,
     overview_chunk_payload,
     overview_index_payload,
@@ -69,7 +71,8 @@ INSTRUCTIONS_FINAL_LINE = "END OF CWMS-TOOLS INSTRUCTIONS"
 INSTRUCTIONS = f"""\
 {SERVER_TITLE}. Read-only; no forecast endpoints or attachments.
 Start with `cwms://capabilities`. If this text does not end with the line \
-"{INSTRUCTIONS_FINAL_LINE}", your copy was cut: that resource has the full contract.
+"{INSTRUCTIONS_FINAL_LINE}", your copy was cut: that resource has the full contract. \
+Without resource support, call `cwms_get_overview_section` with `section_id='capabilities'`.
 
 RULES
 - Place tools (`cwms_describe_place`, `cwms_list_parameters`, `cwms_get_value`, \
@@ -127,6 +130,17 @@ class OverviewSectionResponse(CompactDumpMixin, SuccessResponse):
     chunks: list[OverviewChunkRef]
     body: str | None = None
     next_chunk_id: str | None = None
+    source: SourceMeta
+
+
+class CapabilitiesSectionResponse(CompactDumpMixin, SuccessResponse):
+    model_config = ConfigDict(extra="forbid")
+
+    section_id: Literal["capabilities"]
+    capabilities: dict[str, Any]
+    omitted: list[str] | None = Field(
+        default=None, description="Keys left out; `detail=full` has them."
+    )
     source: SourceMeta
 
 
@@ -331,6 +345,50 @@ class _ArgumentErrors(Middleware):
             return error_result(_argument_error(cause, valid=valid))
 
 
+def _overview_index_result(chunk_id: str | None) -> OverviewIndexResponse | ErrorRef:
+    """`cwms_get_overview_section` without a `section_id`."""
+    if chunk_id is not None:
+        return error_ref(
+            CwmsToolsError.of(
+                ErrorCode.USAGE_ERROR,
+                "chunk_id requires section_id.",
+                field="chunk_id",
+                value=chunk_id,
+                reason=("Pass section_id along with chunk_id, or omit both to get the index."),
+            )
+        )
+    return OverviewIndexResponse.model_validate(
+        {**overview_index_payload(), "source": _overview_source()}
+    )
+
+
+def _capabilities_result(
+    detail: Detail, chunk_id: str | None
+) -> CapabilitiesSectionResponse | ErrorRef:
+    """`cwms_get_overview_section` with the reserved `section_id` (#307)."""
+    if chunk_id is not None:
+        return error_ref(
+            CwmsToolsError.of(
+                ErrorCode.USAGE_ERROR,
+                "The capabilities section has no chunks.",
+                field="chunk_id",
+                value=chunk_id,
+                reason="Omit chunk_id; use detail=full for the whole section.",
+                repair=RepairHint(
+                    next_step="read_capabilities",
+                    tool="cwms_get_overview_section",
+                    arguments={"section_id": CAPABILITIES_SECTION, "detail": "full"},
+                ),
+            )
+        )
+    return CapabilitiesSectionResponse.model_validate(
+        {
+            **capabilities_section_payload(full=detail is Detail.FULL),
+            "source": _overview_source(),
+        }
+    )
+
+
 def build_server() -> FastMCP:
     """Build a fresh FastMCP server with all v0.1.0 resources and tools registered.
 
@@ -471,50 +529,43 @@ def build_server() -> FastMCP:
             "openWorldHint": False,
             "title": "Get overview section",
         },
-        output_schema=iserror_output_schema(OverviewSectionResponse, OverviewIndexResponse),
+        output_schema=iserror_output_schema(
+            OverviewSectionResponse, OverviewIndexResponse, CapabilitiesSectionResponse
+        ),
     )
     @iserror_aware
     async def cwms_get_overview_section(
         section_id: Annotated[
             str | None,
             "Stable slug from the `cwms://overview` index (e.g. 'orientation', "
-            "'gotchas'). Omit to get the index itself.",
+            "'gotchas'), or 'capabilities'. Omit to get the index itself.",
         ] = None,
         detail: Annotated[
             Detail,
             "`summary`: metadata + chunk list. `full`: section body (or first "
-            "chunk). Ignored when `section_id` is omitted.",
+            "chunk). For 'capabilities', the main keys or all. Ignored when "
+            "`section_id` is omitted.",
         ] = Detail.SUMMARY,
         chunk_id: Annotated[
             str | None,
             "Returns just that chunk; ids come from `next_chunk_id` or a "
             "section read's `chunks`. Requires `section_id`.",
         ] = None,
-    ) -> OverviewSectionResponse | OverviewIndexResponse | ErrorRef:
-        """Read the bundled CWMS orientation document, or one section of it.
+    ) -> OverviewSectionResponse | OverviewIndexResponse | CapabilitiesSectionResponse | ErrorRef:
+        """Read the bundled CWMS orientation document, or this server's capabilities.
 
         The primary escape hatch for clients that can't browse MCP resources:
         no args = the `cwms://overview` index; `section_id` = that section
         (matches `cwms://overview/{section_id}`); + `chunk_id` = one chunk's
-        body. Missing section/chunk returns `{ok: false, error: {...}}`
+        body; `section_id='capabilities'` = `cwms://capabilities` (error codes,
+        limits). Missing section/chunk returns `{ok: false, error: {...}}`
         (code `not_found`).
         """
         if section_id is None:
-            if chunk_id is not None:
-                return error_ref(
-                    CwmsToolsError.of(
-                        ErrorCode.USAGE_ERROR,
-                        "chunk_id requires section_id.",
-                        field="chunk_id",
-                        value=chunk_id,
-                        reason=(
-                            "Pass section_id along with chunk_id, or omit both to get the index."
-                        ),
-                    )
-                )
-            return OverviewIndexResponse.model_validate(
-                {**overview_index_payload(), "source": _overview_source()}
-            )
+            return _overview_index_result(chunk_id)
+
+        if section_id == CAPABILITIES_SECTION:
+            return _capabilities_result(detail, chunk_id)
 
         if chunk_id is not None:
             chunk = overview_chunk_payload(section_id, chunk_id)

@@ -56,7 +56,7 @@ LOCATIONS = {
 
 TIMESERIES = {
     "entries": [
-        {"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev", "last-update": "2026-05-17T18:00:00Z"},
+        {"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev", "latest-time": "2026-05-17T18:00:00Z"},
     ]
 }
 

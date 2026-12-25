@@ -447,7 +447,9 @@ def capability_contract_payload() -> dict[str, Any]:
             "For the bundled CWMS orientation document, read "
             "`cwms://overview` (an index of sections) and then either "
             "`cwms://overview/{section_id}` or `cwms_get_overview_section` "
-            "for a specific section. Both honor `detail=summary|full`."
+            "for a specific section. Both honor `detail=summary|full`. Without resource "
+            "support, that tool with `section_id='capabilities'` returns this summary "
+            "(the main keys, or everything at `detail=full`)."
         ),
         # Where a defect in cwms-tools itself goes, and how to tell one from an
         # upstream condition. Agent-facing guidance like `error_handling`, so it
@@ -517,6 +519,39 @@ def capabilities_payload() -> dict[str, Any]:
         "discovery_hint": contract["discovery_hint"],
         "issues_url": contract["issues_url"],
         "issue_reporting": contract["issue_reporting"],
+    }
+
+
+#: `cwms_get_overview_section` section id that returns the capability summary, for
+#: clients without resource support (#307). Not a section of the overview document.
+CAPABILITIES_SECTION = "capabilities"
+
+#: What that section keeps at `detail=summary`: what an agent needs to choose a call and
+#: act on its result. The rest is mostly long prose; `omitted` names it.
+_CAPABILITIES_SUMMARY_KEYS = (
+    "name",
+    "version",
+    "fingerprint",
+    "description",
+    "does_not",
+    "first_call",
+    "call_deadline",
+    "pagination",
+    "tool_error_codes",
+    "tool_latency",
+    "issues_url",
+)
+
+
+def capabilities_section_payload(*, full: bool) -> dict[str, Any]:
+    """`cwms://capabilities` as a tool section: all of it, or the keys used most."""
+    everything = capabilities_payload()
+    if full:
+        return {"section_id": CAPABILITIES_SECTION, "capabilities": everything}
+    return {
+        "section_id": CAPABILITIES_SECTION,
+        "capabilities": {k: everything[k] for k in _CAPABILITIES_SUMMARY_KEYS},
+        "omitted": [k for k in everything if k not in _CAPABILITIES_SUMMARY_KEYS],
     }
 
 

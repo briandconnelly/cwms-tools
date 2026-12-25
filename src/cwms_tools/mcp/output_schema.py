@@ -49,7 +49,6 @@ if TYPE_CHECKING:
 COMPACT_ERROR_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",
     "additionalProperties": False,
-    "description": "Failure envelope.",
     "properties": {
         "ok": {"const": False, "type": "boolean"},
         "error": {
@@ -61,10 +60,7 @@ COMPACT_ERROR_SCHEMA: Final[dict[str, Any]] = {
                 "details": {
                     "type": "object",
                     "additionalProperties": False,
-                    "description": (
-                        "Omitted when empty, never null. `reason` "
-                        "may explain recovery, with or without `repair`."
-                    ),
+                    "description": "`reason` may explain recovery, with or without `repair`.",
                     "minProperties": 1,
                     "properties": {
                         "field": {"type": "string"},
@@ -75,7 +71,7 @@ COMPACT_ERROR_SCHEMA: Final[dict[str, Any]] = {
                 "repair": {
                     "type": "object",
                     "additionalProperties": False,
-                    "description": "Retry: call repair.tool with repair.arguments.",
+                    "description": "Retry: call `tool` with `arguments`.",
                     "properties": {
                         "next_step": {"type": "string"},
                         "tool": {"type": "string"},

@@ -98,6 +98,8 @@ INPUT_CEILING = 11_000
 #: (2026-12-25), under an unchanged ceiling.
 #: #294-#305 added `status_unknown`, `ts_id_alternatives_count` and more, paid for by
 #: shorter descriptions: measured 51,484 (2026-12-25; total 68,621).
+#: #302-#309 added hints and notes; #306 cut text repeated on every tool: 51,191
+#: (2026-12-25; total 68,720). See docs/reference.md for what clients show the model.
 OUTPUT_CEILING = 52_000
 DESCRIPTION_CEILING = 4_000
 

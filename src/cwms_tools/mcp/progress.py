@@ -1,0 +1,56 @@
+"""Send core progress milestones as MCP progress notifications (#308)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from typing import TYPE_CHECKING
+
+from cwms_tools.core import progress
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+#: Longest a finished call waits for its last notifications to be sent.
+_FLUSH_S = 0.5
+
+
+@contextlib.asynccontextmanager
+async def notifications() -> AsyncGenerator[None]:
+    """Report the block's milestones to the client, if it sent a progress token.
+
+    FastMCP drops the report when there is no token. Worker threads hand milestones to
+    one sending task through the event loop, so they arrive in order. A failed send ends
+    the reporting, never the call. No notification follows the result.
+    """
+    try:
+        from fastmcp.server.dependencies import get_context  # noqa: PLC0415
+
+        ctx = get_context()
+    except RuntimeError:  # called outside a request (direct unit-test invocation)
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[int, int, str] | None] = asyncio.Queue()
+
+    async def pump() -> None:
+        with contextlib.suppress(Exception):
+            while (item := await queue.get()) is not None:
+                done, total, message = item
+                await ctx.report_progress(done, total, message)
+
+    def send(done: int, total: int, message: str) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, (done, total, message))
+
+    task = asyncio.create_task(pump())
+    try:
+        with progress.scope(send):
+            yield
+        # Milestones queued by workers precede this in the loop's FIFO callback queue.
+        loop.call_soon(queue.put_nowait, None)
+        await asyncio.wait({task}, timeout=_FLUSH_S)
+    finally:
+        task.cancel()
+
+
+__all__ = ["notifications"]

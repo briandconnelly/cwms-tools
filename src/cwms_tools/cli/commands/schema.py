@@ -233,7 +233,8 @@ def _commands() -> list[dict[str, Any]]:
                 "region hints: `cwms-tools offices`). When every match is "
                 "dropped by --parameter and no office catalog read publishes "
                 "that code, `parameter_suggestions` may list similar published "
-                "codes: alternatives, not corrections; `repair_hint` still applies."
+                "codes: alternatives, not corrections; `repair_hint` still applies. "
+                "When several words match nothing, `query_hint` suggests a shorter query."
             ),
         },
         {

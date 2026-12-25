@@ -8,6 +8,8 @@ wrappers in `core.catalog`, `core.locations`, `core.projects`, and
 
 from __future__ import annotations
 
+import itertools
+from collections import Counter
 from typing import Any
 
 from cwms_tools.core import (
@@ -18,6 +20,7 @@ from cwms_tools.core import (
     locks,
     offices,
     pagination,
+    progress,
     projects,
     publishers,
 )
@@ -382,6 +385,9 @@ def search_places(
     if partial_reasons:
         response["partial"] = True
         response["partial_reasons"] = partial_reasons
+    # An office whose read failed was not searched, so it says nothing about the words.
+    if decoded is None and not gathered and len(gather_reasons) < len(offices_searched):
+        response.update(_query_hint(query, office=office, state=state_code, parameter=parameter))
     if repair_hint is not None:
         response["repair_hint"] = repair_hint
     elif (
@@ -393,6 +399,60 @@ def search_places(
         # An unenriched match may hold data, so "nothing has data" is unproven.
         response["scope_note"] = dict(_SCOPE_NOTE)
     return response
+
+
+#: Words too common in CWMS names to search for alone.
+_GENERIC_WORDS = frozenset(
+    (  # noqa: SIM905 - a word list
+        "a and at below above canal creek dam dams ds gage gauge lake lakes lk lock locks near "
+        "of pool power powerhouse project res reservoir river station tailwater the us"
+    ).split()
+)
+
+
+def _shorter_query(query: str) -> str | None:
+    """A shorter fragment of a multi-word `query` worth trying, or None.
+
+    The first run of words that are not generic ("Fort Peck Dam Montana" -> "Fort Peck").
+    When that is the whole query, its last word goes ("Foss Oklahoma" -> "Foss").
+    """
+    words = query.split()
+
+    def generic(word: str) -> bool:
+        return word.casefold().strip(".,;:()'\"&") in _GENERIC_WORDS | {""}
+
+    run = list(itertools.takewhile(lambda w: not generic(w), itertools.dropwhile(generic, words)))
+    if len(run) == len(words):
+        run = run[:-1]
+    return " ".join(run).strip(".,;:()") or None
+
+
+def _query_hint(
+    query: str,
+    *,
+    office: str | list[str] | None,
+    state: str | None,
+    parameter: str | None,
+) -> dict[str, Any]:
+    """`query_hint` for a multi-word query that matched no name: the same search with
+    fewer words (#302). Empty when there is no shorter query worth trying.
+
+    Something to try, not a diagnosis: the place may also be in another office.
+    """
+    shorter = _shorter_query(query)
+    if shorter is None:
+        return {}
+    scope = {"office": office, "state": state, "parameter": parameter}
+    hint = {
+        "reason": "multi_word_no_match",
+        "message": (
+            "No name or description in the offices searched has these words together in this "
+            "order. Try the shorter `arguments.query` before searching other offices."
+        ),
+        "tool": "cwms_search_places",
+        "arguments": {"query": shorter, **{k: v for k, v in scope.items() if v is not None}},
+    }
+    return {"query_hint": hint}
 
 
 _INCOMPLETE_ADVICE: dict[str, str] = {
@@ -887,9 +947,15 @@ def _gather_enriched(
     # the cache-state reads that chose `office_ids` already happened. Results come
     # back in input order, so rows and diagnostics are folded exactly as the serial
     # loop did: there was no early exit on earlier offices' results.
-    outcomes = concurrency.map_bounded(
-        lambda office_id: locations.search(office_id, query, use_cache=use_cache), office_ids
-    )
+    progress.expect(len(office_ids), "offices searched")
+
+    def search(office_id: str) -> list[dict[str, Any]]:
+        try:
+            return locations.search(office_id, query, use_cache=use_cache)
+        finally:
+            progress.step()
+
+    outcomes = concurrency.map_bounded(search, office_ids)
     for office_id, outcome in zip(office_ids, outcomes, strict=True):
         err = outcome.error
         if err is None:
@@ -1410,6 +1476,15 @@ def browse_region(
         # Echo only when set, so an unset filter is an absent key (never null)
         # on both surfaces, which serialize through the same response model.
         response["kind"] = norm_kind
+        # Counted before the other filters: a kind the office has, but not in this
+        # state or box, is not a wrong `kind` (#303).
+        kinds = Counter(
+            k.strip().upper()
+            for r in enriched
+            if isinstance((k := r.get("location_kind")), str) and k.strip()
+        )
+        if norm_kind not in kinds and kinds:
+            response["kinds_available"] = dict(sorted(kinds.items()))
     if has_more:
         response["truncation_hint"] = (
             f"returned {len(rows)} of {total_count}; fetch the next page with the "

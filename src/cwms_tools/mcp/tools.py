@@ -62,6 +62,7 @@ from cwms_tools.core.models import (
 )
 from cwms_tools.mcp.contract import canonical_fingerprint
 from cwms_tools.mcp.output_schema import iserror_output_schema
+from cwms_tools.mcp.progress import notifications
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -236,7 +237,11 @@ def register_place_tools(mcp: FastMCP) -> None:
     )
     @iserror_aware
     async def cwms_search_places(
-        query: Annotated[str, "Name fragment to match, case-insensitive."],
+        query: Annotated[
+            str,
+            "Name fragment, any case. Its words must appear together, in order, in one name "
+            "or description; put geography in `office` or `state`.",
+        ],
         office: Annotated[
             str | list[str] | None,
             "Office code(s), case-insensitive. If unknown, omit it: cached "
@@ -265,7 +270,7 @@ def register_place_tools(mcp: FastMCP) -> None:
             int,
             Field(
                 description="Page size, 1 to 200. When rows remain, sets `has_more`/"
-                "`next_cursor` for the next page (`truncated` stays false).",
+                "`next_cursor` for the next page.",
                 json_schema_extra=_LIMIT_BOUNDS,
             ),
         ] = places.DEFAULT_SEARCH_LIMIT,
@@ -279,7 +284,8 @@ def register_place_tools(mcp: FastMCP) -> None:
         `cwms_get_history` instead.
 
         Records with data (own, or at a `data_at` sibling) sort first, exact id or
-        public-name matches leading.
+        public-name matches leading. Many uncached offices are slow; the call
+        deadline (60 s by default) applies.
         """
         raw = await _safe(
             places.search_places,
@@ -589,7 +595,7 @@ def register_value_tools(mcp: FastMCP) -> None:
             str,
             "Window start: "
             "RFC 3339 date-time with timezone (Z or ±HH:MM), e.g. 2026-05-17T00:00:00Z. "
-            "Other unambiguous ISO 8601 spellings with an offset are accepted too; "
+            "Other ISO 8601 forms with an offset work too; "
             "a date alone, or a time without an offset, is rejected.",
         ],
         end_iso: Annotated[
@@ -622,7 +628,8 @@ def register_value_tools(mcp: FastMCP) -> None:
         buckets, is a `usage_error`: split it (or go hourly to daily).
         `truncated` means only the raw cap trimmed `values`: `summary` still
         covers the full window. Continue via `next_begin` with the returned
-        `ts_id`, or use a rollup.
+        `ts_id`, or use a rollup. Long windows are slow; the call deadline (60 s
+        by default) applies.
         """
         try:
             begin = values.parse_rfc3339(begin_iso, field="begin_iso")
@@ -700,8 +707,9 @@ def register_value_tools(mcp: FastMCP) -> None:
         For a vertical profile (e.g. water-temperature stratification);
         replaces one `cwms_get_value` call per depth. A dead sensor
         degrades to `value: null` + `error` rather than failing the whole
-        profile; when none match, `note` explains recovery. Observed, computed
-        or forecast origin is not verified (check each `publisher`).
+        profile; `note` explains an empty result. Observed, computed or forecast
+        origin is not verified (check each `publisher`). Slow on long strings; the
+        call deadline (60 s by default) applies.
         """
         try:
             window = timeutil.window_from_hours(window_hours)
@@ -824,7 +832,8 @@ async def _safe(
         if _precheck is not None:
             _precheck()
         with deadline.scope():
-            return await concurrency.run_sync(fn, *args, **kwargs)
+            async with notifications():
+                return await concurrency.run_sync(fn, *args, **kwargs)
     except CwmsToolsError as err:
         details = err.envelope.details
         if _field_names and details is not None and details.field in _field_names:

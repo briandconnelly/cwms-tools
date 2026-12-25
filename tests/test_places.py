@@ -63,10 +63,10 @@ LOCATIONS_PAYLOAD = {
 
 TIMESERIES_PAYLOAD = {
     "entries": [
-        {"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev", "last-update": "2026-05-17T18:00:00Z"},
+        {"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev", "latest-time": "2026-05-17T18:00:00Z"},
         {
             "name": "FOSS.Flow-Out.Inst.15Minutes.0.Best-MRBWM",
-            "last-update": "2026-05-17T17:45:00Z",
+            "latest-time": "2026-05-17T17:45:00Z",
         },
     ],
 }
