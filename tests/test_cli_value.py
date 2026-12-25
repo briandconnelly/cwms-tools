@@ -256,7 +256,7 @@ def test_usage_error_writes_full_envelope_to_stderr() -> None:
     assert result.stdout == ""
     err = json.loads(result.stderr)["error"]
     assert err["code"] == "usage_error"
-    assert err["details"]["field"] == "id"
+    assert err["details"]["field"] == "id_specs[0]"
     assert err["request_id"]  # full envelope, not the old partial shape
     assert err["details"]["reason"]
 
@@ -698,7 +698,7 @@ def test_value_get_malformed_id_anywhere_makes_no_producer_calls(monkeypatch, id
     assert result.stdout == ""
     err = json.loads(result.stderr)["error"]
     assert err["code"] == "usage_error"
-    assert err["details"]["field"] == "id"
+    assert err["details"]["field"] == f"id_specs[{int(where.split()[1]) - 1}]"
     assert err["message"].startswith(where)
 
 

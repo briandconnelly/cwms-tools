@@ -171,8 +171,15 @@ def _error_tool_result(ref: ErrorRef) -> ToolResult:
 
 
 def error_result(err: CwmsToolsError) -> ToolResult:
-    """The tool result for `err`, stamped, for callers outside a tool handler."""
-    return _error_tool_result(error_ref(err))
+    """The tool result for an argument error raised outside a tool handler.
+
+    `details.field` is already the name the caller sent, so it skips the
+    producer-name translation: a rejected `office_id` must not be reported as `office`.
+    """
+    ref = error_ref(err)
+    if ref.error.details is not None and err.envelope.details is not None:
+        ref.error.details.field = err.envelope.details.field
+    return _error_tool_result(ref)
 
 
 def iserror_aware(fn):
@@ -276,7 +283,7 @@ def register_place_tools(mcp: FastMCP) -> None:
             parameter=parameter,
             limit=limit,
             cursor=cursor,
-            _precheck=lambda: places.validate_limit(limit),
+            _precheck=lambda: places.validate_limit(limit, cursor),
             _repair_call=(
                 "cwms_search_places",
                 {
@@ -454,7 +461,7 @@ def register_place_tools(mcp: FastMCP) -> None:
             kind=kind,
             limit=limit,
             cursor=cursor,
-            _precheck=lambda: places.validate_limit(limit),
+            _precheck=lambda: places.validate_limit(limit, cursor),
             _repair_call=(
                 "cwms_browse_region",
                 {

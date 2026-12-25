@@ -136,6 +136,30 @@ def test_rejected_integer_too_large_for_a_float_still_gets_the_envelope() -> Non
     assert _error("cwms_get_value", {**PLACE, "unit": 10**310})["details"]["value"] == 10**310
 
 
+@pytest.mark.parametrize(
+    ("office", "reason"),
+    [
+        (["SWT", None], "Input should be a valid string."),
+        ({"a": 1}, "Input should be a valid string or Input should be a valid list."),
+    ],
+)
+def test_union_argument_reason_matches_the_supplied_shape(office, reason) -> None:
+    err = _error("cwms_search_places", {"query": "FOSS", "office": office})
+    assert err["details"]["reason"] == reason
+
+
+def test_rejected_list_item_is_located_by_index() -> None:
+    err = _error("cwms_search_places", {"query": "FOSS", "office": ["SWT", None]})
+    assert "`office[1]`" in err["message"]
+    assert err["details"]["field"] == "office"
+
+
+def test_unknown_argument_matching_an_internal_alias_keeps_its_own_name() -> None:
+    """`office_id` is what producers call `office`; here it is the rejected argument."""
+    err = _error("cwms_get_value", {**PLACE, "office_id": "SWT"})
+    assert err["details"]["field"] == "office_id"
+
+
 @pytest.mark.parametrize("tool", sorted(TOOL_ERROR_CODES))
 def test_every_tool_answers_a_bad_argument_with_the_envelope(tool) -> None:
     assert _error(tool, {"nope": 1})["code"] == "invalid_field"
@@ -229,6 +253,48 @@ def test_a_malformed_id_in_a_batch_is_located_by_position() -> None:
     err = _cli_error(["value", "get", "A/B/C", SECRET, "D/E/F"])
     _assert_not_echoed(err)
     assert "id 2 of 3" in err["message"].lower()
+    assert err["details"]["field"] == "id_specs[1]"
+
+
+@pytest.mark.parametrize("argv", [["value", "history"], ["value", "profile"]])
+def test_a_malformed_single_id_names_the_declared_argument(argv) -> None:
+    window = ["--begin", WINDOW["begin_iso"], "--end", WINDOW["end_iso"]]
+    err = _cli_error([*argv, SECRET, *(window if "history" in argv else [])])
+    assert err["details"]["field"] == "id_spec"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "argv"),
+    [
+        ("cwms_search_places", {"query": "FOSS"}, ["place", "search", "FOSS"]),
+        ("cwms_browse_region", {"office": "SWT"}, ["region", "browse", "--office", "SWT"]),
+    ],
+)
+def test_a_limit_repair_never_carries_a_malformed_cursor(tool, args, argv) -> None:
+    mcp_err = _error(tool, {**args, "limit": 0, "cursor": SECRET})
+    cli_err = _cli_error([*argv, "--limit", "0", "--cursor", SECRET])
+    for err in (mcp_err, cli_err):
+        assert err["code"] == "invalid_cursor"
+        _assert_not_echoed(err)
+
+
+def test_an_unknown_office_inside_a_cursor_is_rejected_without_echo(monkeypatch) -> None:
+    monkeypatch.setattr(offices, "_in_cooldown", lambda _root: False)
+    monkeypatch.setattr(offices, "directory_for_validation", lambda **_: (["SWT"], False))
+    cursor = pagination.encode_cursor(
+        {
+            "v": 1,
+            "kind": "search_places",
+            "req": pagination.request_hash({"q": "FOSS", "parameter": None}),
+            "off": 0,
+            "total": 1,
+            "order": "o",
+            "offices": [SECRET],
+        }
+    )
+    err = _error("cwms_search_places", {"query": "FOSS", "cursor": cursor})
+    assert err["code"] == "invalid_cursor"
+    _assert_not_echoed(err)
 
 
 def test_a_timestamp_that_parsed_is_still_echoed() -> None:

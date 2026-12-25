@@ -42,10 +42,11 @@ app = typer.Typer(
 )
 
 
-def _parse_id(spec: str, *, position: str = "") -> tuple[str, str, str]:
+def _parse_id(spec: str, *, field: str = "id_spec", position: str = "") -> tuple[str, str, str]:
     """Parse `OFFICE/NAME/PARAMETER`, e.g. `NWDM/FTPK/Elev`.
 
-    A malformed id is not echoed (#285), so a batch passes `position` to locate it.
+    A malformed id is not echoed (#285), so `value get` locates it: `field` is
+    `id_specs[<index>]`, and `position` says the same in words.
     """
     parts = spec.split("/", 2)
     if len(parts) != 3 or any(not p.strip() for p in parts):
@@ -53,7 +54,7 @@ def _parse_id(spec: str, *, position: str = "") -> tuple[str, str, str]:
             CwmsToolsError.of(
                 ErrorCode.USAGE_ERROR,
                 f"{position}Expected `OFFICE/NAME/PARAMETER` form, e.g. `NWDM/FTPK/Elev`.",
-                field="id",
+                field=field,
                 reason="Pass each id as OFFICE/NAME/PARAMETER, e.g. NWDM/FTPK/Elev.",
             )
         )
@@ -149,8 +150,15 @@ def get(
     # costs zero network calls (#228).
     total = len(id_specs)
     parsed = [
-        (spec, *_parse_id(spec, position=f"Id {i} of {total}: " if total > 1 else ""))
-        for i, spec in enumerate(id_specs, 1)
+        (
+            spec,
+            *_parse_id(
+                spec,
+                field=f"id_specs[{i}]",
+                position=f"Id {i + 1} of {total}: " if total > 1 else "",
+            ),
+        )
+        for i, spec in enumerate(id_specs)
     ]
     for spec, office, name, parameter in parsed:
         try:

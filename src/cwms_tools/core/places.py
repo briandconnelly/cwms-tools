@@ -85,14 +85,19 @@ def _validate_state_code(state: str) -> str:
     return state.strip().upper()
 
 
-def validate_limit(limit: int) -> None:
+def validate_limit(limit: int, cursor: str | None = None) -> None:
     """Refuse a page size outside 1..`MAX_PAGE_LIMIT` before any upstream work (#232).
 
     The MCP handlers also call this before queueing, so a busy worker pool cannot turn
     a bad limit into a timeout.
+
+    The suggested retry repeats the caller's `cursor`, so a malformed one is reported
+    first (`invalid_cursor`): otherwise the retry would echo it and fail again (#285).
     """
     if type(limit) is int and 1 <= limit <= MAX_PAGE_LIMIT:
         return
+    if cursor is not None:
+        pagination.decode_cursor(cursor)
     raise CwmsToolsError.of(
         ErrorCode.INVALID_FIELD,
         f"limit must be from 1 to {MAX_PAGE_LIMIT}.",
@@ -206,7 +211,7 @@ def search_places(
     catalog that shifted) raises an `invalid_cursor` error — restart
     without `cursor`.
     """
-    validate_limit(limit)
+    validate_limit(limit, cursor)
 
     state_code = _normalize_state_arg(state, office=office)
     # `state` joins the hash only when set, so a state-free search keeps its
@@ -669,6 +674,7 @@ def _resolve_scope(
     # and a bounded/typed office set (a forged cursor must not widen the fan-out).
     offset = pagination.validate_continuation(decoded, kind="search_places", req=req)
     locked_offices = pagination.coerce_offices(decoded)
+    _reject_unknown_cursor_offices(locked_offices)
     offices_searched, offices_skipped, partial_reasons = _run_fanout(
         locked_offices, use_cache=use_cache, explicit_empty=False
     )
@@ -690,6 +696,21 @@ def _resolve_scope(
         _cursor_office_echo(office, locked_offices),
         False,
     )
+
+
+def _reject_unknown_cursor_offices(locked_offices: list[str]) -> None:
+    """Refuse a cursor naming an office no server-issued cursor could hold (#285).
+
+    Page one locks canonical codes, so anything else is forged, and later errors would
+    echo it as an office. An NW stub is a known code: the fan-out reports it.
+    """
+    for office in locked_offices:
+        try:
+            known = offices.require_known_office(office) == office
+        except CwmsToolsError as err:
+            known = err.envelope.code is ErrorCode.GHOST_OFFICE
+        if not known:
+            raise pagination.invalid_cursor("cursor office set is malformed")
 
 
 def _cursor_office_echo(
@@ -1236,7 +1257,7 @@ def browse_region(
     rows with no kind never match). It reflects the catalog's classification,
     not membership in `/projects`. An empty/blank `kind` is a usage error.
     """
-    validate_limit(limit)
+    validate_limit(limit, cursor)
 
     norm_kind = _normalize_kind(kind)
     # Validate before any upstream work (the office-directory call) and use the

@@ -26,9 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** missing, unknown, wrong-type and out-of-enum arguments to an MCP tool now
   return the `invalid_field` error envelope, naming the argument and any allowed values.
   They used to return plain Pydantic text with no `code` (#285).
-- **Breaking:** error envelopes on both surfaces no longer repeat text that failed parsing, such as a
-  timestamp, cursor or malformed CLI id: `details.value` is omitted and the text is kept out
-  of `message`. `value get` with several ids says which one is malformed ("Id 2 of 3").
+- **Breaking:** error envelopes on both surfaces no longer repeat text that failed parsing,
+  such as a timestamp, cursor or malformed CLI id: `details.value` is omitted and the text is kept out
+  of `message`. `value get` with several ids says which one is malformed ("Id 2 of 3",
+  `details.field` `id_specs[1]`); `value history` and `value profile` report `id_spec`. All
+  three used to report `id`.
   Numbers, and ids or codes that were not found, are still repeated. The CLI's plain-text
   usage errors for a bad option type or choice are unchanged (#285).
 - `retry_after_ms` is now present on every error, and null when no delay is known or

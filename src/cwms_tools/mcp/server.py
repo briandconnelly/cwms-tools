@@ -261,15 +261,17 @@ def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> Cw
     names_hint = (
         f"Valid arguments: {expected_names}." if expected_names else "This tool takes no arguments."
     )
-    problems: list[str] = []
-    seen: set[Any] = set()
-    first: dict[str, Any] = {}
+    # One group per argument: a union argument reports an error for each branch.
+    by_name: dict[Any, list[Any]] = {}
     for error in exc.errors(include_url=False):
-        # A union argument reports one error per branch, all under the same name.
-        name = error["loc"][0] if error["loc"] else None
-        if name in seen:
-            continue
-        seen.add(name)
+        by_name.setdefault(error["loc"][0] if error["loc"] else None, []).append(error)
+    problems: list[str] = []
+    first: dict[str, Any] = {}
+    for name, errors in by_name.items():
+        # The branch that got furthest into the input is the one the caller meant.
+        depth = max(len(e["loc"]) for e in errors)
+        errors = [e for e in errors if len(e["loc"]) == depth]  # noqa: PLW2901
+        error = errors[0]
         field = name if isinstance(name, str) else None
         value = None
         if error["type"] == "unexpected_keyword_argument":
@@ -281,9 +283,15 @@ def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> Cw
             problem = f"`{field}` is required"
             reason = names_hint
         else:
-            problem = f"`{field}` is not valid"
+            index = error["loc"][-1]
+            item = f"[{index}]" if depth > 1 and isinstance(index, int) else ""
+            problem = f"`{field}{item}` is not valid"
             expected = error.get("ctx", {}).get("expected")
-            reason = f"Allowed values: {expected}." if expected else f"{error['msg']}."
+            reason = (
+                f"Allowed values: {expected}."
+                if expected
+                else f"{' or '.join(dict.fromkeys(e['msg'] for e in errors))}."
+            )
             received = error["input"]
             if isinstance(received, int) or (
                 isinstance(received, float) and math.isfinite(received)
