@@ -1,6 +1,6 @@
 """Level paths classify upstream failures like every other `upstream_call` site (#153).
 
-`list_levels`, `fetch_level_value`, and the issue-286 seasonal bypass used to
+`list_levels`, `fetch_level_value`, and the seasonal read used to
 catch bare `Exception` and report a non-temporary `upstream_error` (or
 `wrapper_bug`) for everything: a 404 was not `not_found`, a 5xx or dropped
 connection told the agent not to retry, and our own bugs were reported as
@@ -62,7 +62,7 @@ def _list() -> None:
 
 
 def _fetch() -> None:
-    levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=AT)
+    levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=AT, unit="ft")
 
 
 # Each path: (call, url its failing request hits, endpoint reported, setup).
@@ -90,10 +90,6 @@ def _raise_for(path: str, mocked, **failure) -> CwmsToolsError:
     return info.value
 
 
-def _workaround_for(path: str) -> str | None:
-    return "issue-286" if path == "seasonal" else None
-
-
 @pytest.mark.parametrize("path", PATHS)
 def test_404_is_not_found(configured, mocked, path) -> None:
     err = _raise_for(path, mocked, status=404, json={"message": "Location level not found"})
@@ -101,7 +97,6 @@ def test_404_is_not_found(configured, mocked, path) -> None:
     assert env.code is ErrorCode.NOT_FOUND
     assert env.temporary is False
     assert env.source.endpoints_called == [PATHS[path][2]]
-    assert env.source.workaround == _workaround_for(path)
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -111,7 +106,6 @@ def test_5xx_is_temporary_upstream_error(configured, mocked, path) -> None:
     assert env.code is ErrorCode.UPSTREAM_ERROR
     assert env.temporary is True
     assert env.source.endpoints_called == [PATHS[path][2]]
-    assert env.source.workaround == _workaround_for(path)
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -123,7 +117,6 @@ def test_connection_error_is_temporary_upstream_error(configured, mocked, path) 
     assert env.temporary is True
     assert "ConnectionError" in env.message
     assert env.source.endpoints_called == [PATHS[path][2]]
-    assert env.source.workaround == _workaround_for(path)
 
 
 def _api_error(status: int, headers: dict[str, str] | None = None) -> ApiError:
@@ -143,12 +136,12 @@ def _raiser(exc: BaseException):
 
 
 def _seasonal_raiser(exc: BaseException):
-    """Fail only the bypass's `/timeseries` request.
+    """Fail only the seasonal read's `/timeseries` request.
 
     `get_location_level` also goes through `cwms.api.get`, so patching it
     wholesale would fail the config read before the seasonal path is reached.
     """
-    real_get = levels.cwms_api.get
+    real_get = levels.ll_api.api.get
 
     def get(endpoint, *args, **kwargs):
         if endpoint.endswith("/timeseries"):
@@ -180,14 +173,13 @@ def test_429_is_rate_limited_with_retry_after(configured, monkeypatch, target, c
 def test_seasonal_429_is_rate_limited(configured, mocked, monkeypatch) -> None:
     mocked.add(responses.GET, LEVEL_CONFIG_URL, json=SEASONAL_CONFIG)
     monkeypatch.setattr(
-        levels.cwms_api, "get", _seasonal_raiser(_api_error(429, {"Retry-After": "7"}))
+        levels.ll_api.api, "get", _seasonal_raiser(_api_error(429, {"Retry-After": "7"}))
     )
     with pytest.raises(CwmsToolsError) as info:
         _fetch()
     env = info.value.envelope
     assert env.code is ErrorCode.RATE_LIMITED
     assert env.retry_after_ms == 7000
-    assert env.source.workaround == "issue-286"
 
 
 @pytest.mark.parametrize(
@@ -195,7 +187,7 @@ def test_seasonal_429_is_rate_limited(configured, mocked, monkeypatch) -> None:
     [
         ((levels.ll_api, "get_location_levels"), _raiser, _list),
         ((levels.ll_api, "get_location_level"), _raiser, _fetch),
-        ((levels.cwms_api, "get"), _seasonal_raiser, _fetch),
+        ((levels.ll_api.api, "get"), _seasonal_raiser, _fetch),
     ],
     ids=["list", "fetch", "seasonal"],
 )

@@ -1,8 +1,7 @@
 """Version-gated workarounds for known cwms-python bugs.
 
 Each workaround is keyed to an upstream issue and isolated here so it can be
-removed cleanly when the bug is confirmed fixed upstream. Stubs only in M2;
-full implementations land in M5.
+removed cleanly when the bug is confirmed fixed upstream. None are active.
 """
 
 from __future__ import annotations
@@ -10,9 +9,7 @@ from __future__ import annotations
 from typing import Final
 
 #: Map of upstream issue → workaround identifier emitted in `error.source.workaround`.
-ACTIVE_WORKAROUNDS: Final[dict[str, str]] = {
-    "issue-286": "seasonal_level_as_ts",
-}
+ACTIVE_WORKAROUNDS: Final[dict[str, str]] = {}
 
 
 def is_active(workaround_id: str) -> bool:
