@@ -214,11 +214,20 @@ PROVOCATIONS[("cwms_publishers_for_parameter", "invalid_field")] = (
 ARMED[("cwms_publishers_for_parameter", "invalid_field")] = _arm_directory
 
 
+# Any argument these tools do not take (#285).
+for _tool in ("cwms_get_overview_section", "cwms_list_offices"):
+    PROVOCATIONS[(_tool, "invalid_field")] = ({"nope": 1}, None)
+
+
 #: Advertised codes that upstream mocks cannot provoke: `cwms_list_offices` degrades to a
-#: fallback slice on any fetch failure, so only the per-call deadline (an executor queue
-#: past its budget) produces `upstream_error`. Covered in tests/test_upstream_deadline.py by
-#: `test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_queue`.
-DEADLINE_ONLY: set[tuple[str, str]] = {("cwms_list_offices", "upstream_error")}
+#: fallback slice on any fetch failure and `cwms_publishers_for_parameter` absorbs per-office
+#: failures into `coverage`, so only the per-call deadline (an executor queue past its
+#: budget) produces `upstream_error`. Covered in tests/test_upstream_deadline.py by
+#: `test_mcp_tool_returns_an_envelope_when_the_deadline_passes_in_the_queue`.
+DEADLINE_ONLY: set[tuple[str, str]] = {
+    ("cwms_list_offices", "upstream_error"),
+    ("cwms_publishers_for_parameter", "upstream_error"),
+}
 
 
 _INTERNAL_PRODUCERS = {

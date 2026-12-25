@@ -410,9 +410,9 @@ def test_browse_region_limit_truncates_and_reports_total_count(configured, mocke
     assert payload["results"][0]["name"] == "FOSS"
 
 
-def test_browse_region_no_cap_when_limit_none(configured, mocked) -> None:
+def test_browse_region_page_holding_every_row_has_no_hint(configured, mocked) -> None:
     _arm_all(mocked)
-    payload = places.browse_region(office="SWT", limit=None)
+    payload = places.browse_region(office="SWT", limit=2)
     assert payload["truncated"] is False
     assert payload["result_count"] == payload["total_count"] == 2
     assert "truncation_hint" not in payload
@@ -964,9 +964,8 @@ def test_search_places_caps_result_count_by_default(configured, mocked) -> None:
     assert len(payload["results"]) == 50
 
 
-def test_search_places_no_limit_returns_all(configured, mocked) -> None:
-    """`limit=None` disables the cap entirely. Used by agents that have a
-    legitimate reason to enumerate every match."""
+def test_search_places_page_can_exceed_the_default(configured, mocked) -> None:
+    """A caller can ask for more than the default 50 rows, up to the maximum."""
     locations_payload = {
         "locations": [
             {
@@ -990,7 +989,7 @@ def test_search_places_no_limit_returns_all(configured, mocked) -> None:
         json={"entries": []},
         status=200,
     )
-    payload = places.search_places("Site", office="NWDP", limit=None)
+    payload = places.search_places("Site", office="NWDP", limit=places.MAX_PAGE_LIMIT)
     assert payload["truncated"] is False
     assert len(payload["results"]) == 75
 
@@ -1177,18 +1176,6 @@ def test_search_places_rejects_mismatched_cursor(monkeypatch):
     assert exc.value.envelope.code is ErrorCode.INVALID_CURSOR
 
 
-def test_search_places_rejects_cursor_with_unlimited_limit(monkeypatch):
-    # A cursor combined with an unlimited limit (0 -> None) is contradictory and
-    # must be rejected before any fan-out, not silently return a tail subset.
-    monkeypatch.setattr(places, "_run_fanout", lambda req, **kwargs: (["NWDM"], [], []))
-    monkeypatch.setattr(
-        places, "_gather_enriched", lambda offices, q, use_cache, reraise_single: ([], [], [])
-    )
-    with pytest.raises(CwmsToolsError) as exc:
-        places.search_places("L", office="NWDM", limit=0, cursor="anytoken")
-    assert exc.value.envelope.code is ErrorCode.INVALID_CURSOR
-
-
 def test_search_places_forged_cursor_cannot_bypass_fanout_budget(
     configured, mocked, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1309,13 +1296,6 @@ def test_browse_region_cursor_rejects_mismatch(monkeypatch):
     # changing the state filter invalidates the cursor (req hash differs)
     with pytest.raises(CwmsToolsError) as exc:
         places.browse_region(office="SWT", state="OK", limit=2, cursor=p1["next_cursor"])
-    assert exc.value.envelope.code is ErrorCode.INVALID_CURSOR
-
-
-def test_browse_region_rejects_cursor_with_unlimited_limit(monkeypatch):
-    monkeypatch.setattr(places.catalog, "enrich_locations", lambda office, use_cache=True: [])
-    with pytest.raises(CwmsToolsError) as exc:
-        places.browse_region(office="SWT", limit=0, cursor="anytoken")
     assert exc.value.envelope.code is ErrorCode.INVALID_CURSOR
 
 

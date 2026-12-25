@@ -9,6 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Seasonal levels are read through cwms-python's `get_level_as_timeseries` again.
+  The workaround for cwms-python #286 made an equivalent request, so values do not
+  change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
+  `active_workarounds` in `cwms://capabilities` is now empty.
+- `cwms_get_history` and `cwms-tools value history` refuse a window with more than
+  400,000 points, or a rollup with more than 5,000 buckets, with `usage_error`. They
+  used to process any size. Split the window, or go from hourly to daily buckets (#278).
+- `level_lookup_status` has a new value, `unresolved`: thresholds exist, but none could be
+  compared because a unit is missing or different (#277).
+- **Breaking:** `limit` on `cwms_search_places`, `cwms_browse_region`, `place search` and
+  `region browse` must be 1 to 200. `0` no longer means unlimited: on a large office that
+  returned up to 40 MB. Integers out of range are `invalid_field` (negative
+  ones were `usage_error`), with a ready-to-run retry. Follow `next_cursor` for the
+  remaining rows; a search that skipped offices still needs its `repair_hint` (#232).
+- **Breaking:** missing, unknown, wrong-type and out-of-enum arguments to an MCP tool now
+  return the `invalid_field` error envelope, naming the argument and any allowed values.
+  They used to return plain Pydantic text with no `code` (#285).
+- **Breaking:** error envelopes on both surfaces no longer repeat text that failed parsing,
+  such as a timestamp, cursor or malformed CLI id: `details.value` is omitted and the text is kept out
+  of `message`. `value get` with several ids says which one is malformed ("Id 2 of 3",
+  `details.field` `id_specs[1]`); `value history` and `value profile` report `id_spec`. All
+  three used to report `id`.
+  Numbers, and ids or codes that were not found, are still repeated. The CLI's plain-text
+  usage errors for a bad option type or choice are unchanged (#285).
+- `retry_after_ms` is now present on every error, and null when no delay is known or
+  `temporary` is false (#285).
+- `cwms_get_overview_section` and `cwms_list_offices` now return `ok: true` like the other
+  tools, and every output schema lists `ok` as required (#285).
+- Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
+  imply that every value is an observation. The tools do not read CDA's forecast
+  endpoints, but a series they select may hold computed or forecast values (#281).
+- Server instructions are laid out as short rules, routing and references, and name their
+  final line near the top so an agent can tell whether its copy was cut off (#286).
+- `cwms_get_overview_section` omits `body` and `next_chunk_id` when they do not apply,
+  instead of sending null (#286).
 - Rewrote the README as a short introduction for new users, with a worked example,
   Claude Code plugin install steps, and a `uvx` MCP config that works outside a
   checkout. CLI and MCP contract details moved to `docs/reference.md`.
@@ -20,13 +55,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loopback bind answers `421 Misdirected Request` when a reverse proxy or tunnel
   forwards a different `Host` header. Pass the public hostname with `--allowed-host`,
   or set `FASTMCP_HTTP_ALLOWED_HOSTS`. stdio is unaffected (#267).
+- `cwms://capabilities` states the verified protocol revisions and transports, what
+  `fingerprint` covers, that read-only tools may write the local cache, the default
+  60-second deadline per call, and how cursors behave (#286).
+- The `window_hours` input schemas of `cwms_get_value` and `cwms_get_profile` publish
+  their bounds, 1 to 8784 (#286).
 
 ### Fixed
 
+- Reading one chunk of an overview section returns the section's title and summary, and
+  `next_chunk_id` while more chunks remain, from both `cwms_get_overview_section` and the
+  chunk resource. The tool returned empty strings and a null id (#286).
+- `cwms://capabilities` includes `data_provenance`, which its other fields refer to, and
+  lists `upstream_error` for `cwms_publishers_for_parameter`, which can return it when
+  the server is busy (#286).
+- `cwms_get_value` with `with_status` no longer compares numbers in different or unknown
+  units. A 20 ft reading was reported as 10 above a 10 m flood level. Such thresholds are
+  now in `thresholds_unresolved` with reason `unit_mismatch`, and with their value and
+  unit when the reading itself has a unit (#277).
+- Following `next_begin` no longer loses points that share a timestamp at the 5,000-point
+  boundary. `next_begin` is now the first instant left out instead of one millisecond
+  after the last point returned (#279).
+- NaN, infinite and non-numeric upstream values no longer cause an unstructured error or
+  enter a calculation. History returns them as null with `malformed: true` and a
+  `malformed_count`. A malformed latest value is an `upstream_error`, and a malformed
+  threshold is unresolved (#280).
+- A `/timeseries` row that is malformed or has an unreadable timestamp is an `upstream_error` instead of a
+  silently dropped point (#280). So is a history response that holds fewer rows than it
+  reports, or points from outside the requested window (#278).
+- The `window_hours` error names a history command that exists, with its real arguments,
+  on both surfaces (#282).
+- A seasonal threshold is reported as unresolved when CDA omits the observation's
+  unit. CDA answers `unit=EN` for seasonal levels with metric values, so the
+  threshold could be compared in the wrong unit.
+- Large office catalogs are now complete. CDA's catalog page cursors skip rows and
+  return rows from other offices, so offices with more than 5000 locations or
+  timeseries (NWDM, NWDP and SWT) could miss places or list ones they do not own.
+  Each catalog is now read in one page, and a catalog too large for that fails with
+  `upstream_error` instead of returning partial data. Cached catalogs are refetched
+  once after upgrading.
+- Reads of 300,000 or more points are no longer mistaken for truncated ones.
+  `cwms_get_history` and `cwms-tools value history` reported `truncated: true`
+  with a `next_begin` on complete rollups, and `cwms_get_value` with a long
+  look-back could re-read the data or fail with `upstream_error`. `truncated` on
+  a history response now means only that the 5,000-point raw cap applied, and
+  rollups never set it.
 - `cwms_get_history` and `cwms-tools value history` with `rollup` `hourly` or
   `daily` now align buckets to the UTC offset of the window begin instead of UTC
-  (#266). A `-08:00` begin yields calendar days in Pacific Standard Time. Bucket timestamps and a
-  rolled-up `next_begin` are written in that offset. The new `bucket_offset`
+  (#266). A `-08:00` begin yields calendar days in Pacific Standard Time. Bucket timestamps
+  are written in that offset. The new `bucket_offset`
   field (`Z` or `±HH:MM`) names it. The offset stays fixed for the whole window
   and does not follow DST. UTC requests return the same buckets as before. A
   rollup whose begin offset is not a whole number of minutes is rejected with

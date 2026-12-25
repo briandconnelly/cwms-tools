@@ -1,24 +1,27 @@
-"""Windowed timeseries fetch with canonical-publisher selection and truncation detection.
+"""Windowed timeseries fetch with canonical-publisher selection.
 
 Wraps `cwms.timeseries.timeseries.get_timeseries` with `multithread=False`
-(we own concurrency at the tool layer — see `core/concurrency.py`) and
-detects the silent truncation at the upstream `page_size=300000` cap.
+(we own concurrency at the tool layer — see `core/concurrency.py`). It follows
+every `/timeseries` page, so a read is either complete or raises; there is no
+upstream row cap to detect (checked live: 342 452 points over two pages).
+
+A read with a row budget (`max_points`, #278) goes through `cwms.api.get` instead,
+because the wrapper would download every page before we could count them.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import cwms.api as cwms_api
 import cwms.timeseries.timeseries as ts_api
 
-from cwms_tools.core import catalog, deadline, depth, publishers, timeutil
+from cwms_tools.core import catalog, depth, publishers, timeutil
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, RepairIntent
+from cwms_tools.core.numeric import finite_float
+from cwms_tools.core.units import physical_unit
 from cwms_tools.core.upstream import require_collection, upstream_call
-
-# Upstream wrapper's default page_size for get_timeseries.
-_UPSTREAM_PAGE_SIZE_CAP = 300_000
 
 
 def fetch_window(
@@ -28,22 +31,28 @@ def fetch_window(
     begin: datetime,
     end: datetime,
     unit: str = "EN",
+    max_points: int | None = None,
 ) -> dict[str, Any]:
     """Fetch a windowed timeseries via cwms-python.
 
     Forces `multithread=False` (the bounded executor at the tool layer owns
-    concurrency) and detects silent truncation at the wrapper's 300 000-point
-    cap so callers can warn agents instead of returning partial data.
+    concurrency). With `max_points`, a window holding more rows is refused with
+    `usage_error` after at most one page of that size, before any row is normalized.
     """
-    with upstream_call("/timeseries", operation="timeseries fetch", page_selector="values"):
-        data = ts_api.get_timeseries(
-            ts_id=ts_id,
-            office_id=office,
-            begin=begin,
-            end=end,
-            unit=unit,
-            multithread=False,
+    if max_points is not None:
+        data: Any = _fetch_one_page(
+            ts_id, office=office, begin=begin, end=end, unit=unit, max_points=max_points
         )
+    else:
+        with upstream_call("/timeseries", operation="timeseries fetch", page_selector="values"):
+            data = ts_api.get_timeseries(
+                ts_id=ts_id,
+                office_id=office,
+                begin=begin,
+                end=end,
+                unit=unit,
+                multithread=False,
+            )
     # A real empty window still carries `values: []`; `{}` is an empty body (#152).
     payload = require_collection(
         data.json if hasattr(data, "json") else data,
@@ -53,92 +62,89 @@ def fetch_window(
         field="ts_id",
         value=ts_id,
     )
-    truncated = _detect_truncation(payload, requested_end=end)
-    next_begin = _next_begin(payload) if truncated else None
-    if not truncated:
-        truncation_hint = None
-    elif next_begin is not None:
-        truncation_hint = (
-            f"hit upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP}; retry with "
-            "begin_iso=<next_begin> to continue, or narrow the window."
-        )
-    else:
-        truncation_hint = (
-            f"hit upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP} but could not derive a "
-            "continuation timestamp; narrow the window and re-request."
-        )
     return {
         "ts_id": ts_id,
         "office_id": office,
         "unit": payload.get("units") or payload.get("unit") or unit,
+        # The unit CDA reported, or None. `unit` above falls back to the requested one
+        # for display, which must never be compared against a threshold (#277).
+        "measured_unit": physical_unit(payload.get("units") or payload.get("unit")),
         "begin": begin.isoformat(),
         "end": end.isoformat(),
         "values": _values_from_payload(payload),
-        "truncated": truncated,
-        "next_begin": next_begin,
-        "truncation_hint": truncation_hint,
         "raw": payload,
     }
 
 
-_TAIL_FLOOR = timedelta(hours=1)
-_TAIL_MIN = timedelta(minutes=1)
-_INTERVAL_UNITS = {
-    "Second": timedelta(seconds=1),
-    "Minute": timedelta(minutes=1),
-    "Hour": timedelta(hours=1),
-    "Day": timedelta(days=1),
-    "Week": timedelta(weeks=1),
-    "Month": timedelta(days=31),
-    "Year": timedelta(days=366),
-}
-_INTERVAL_RE = re.compile(r"~?(\d{1,6})(Second|Minute|Hour|Day|Week|Month|Year)s?(?:Local)?")
+def _fetch_one_page(
+    ts_id: str, *, office: str, begin: datetime, end: datetime, unit: str, max_points: int
+) -> dict[str, Any]:
+    """The whole window in one `/timeseries` page of at most `max_points` rows (#278).
 
-
-def _interval_span(ts_id: str) -> timedelta | None:
-    """Nominal cadence from the ts_id interval segment (`15Minutes`, `~1Day`), or None
-    when irregular (`0`) or unparseable."""
-    parts = publishers.parse_ts_id(ts_id)
-    if parts is None:
-        return None
-    match = _INTERVAL_RE.fullmatch(parts.interval)
-    if match is None:
-        return None
-    try:
-        span = int(match.group(1)) * _INTERVAL_UNITS[match.group(2)]
-        _ = 3 * span  # the tail sizing multiplies by 3; reject if unrepresentable
-    except OverflowError:
-        return None
-    return span if span > timedelta(0) else None
-
-
-def _tail_windows(ts_id: str, window: timedelta) -> list[timedelta]:
-    """Tail lengths to try, longest first, never longer than the original window.
-
-    The first covers ~3 samples of a known cadence (floor 1 h); the retry is a
-    twelfth of it (floor 1 min), for a series so dense even that truncates.
+    CDA reports the window's row count as `total` on every page, so an oversized window
+    is known from the first one. The result is complete or this raises: `usage_error`
+    when the window is too large, `upstream_error` when the page does not add up to its
+    own `total`. A mirror that reports no `total` is trusted when it offers no next page.
     """
-    interval = _interval_span(ts_id)
-    first = max(_TAIL_FLOOR, 3 * interval) if interval is not None else _TAIL_FLOOR
-    first = min(first, window)
-    second = min(max(_TAIL_MIN, first / 12), first)
-    return [first] if second >= first else [first, second]
+    params: dict[str, Any] = {
+        "office": office,
+        "name": ts_id,
+        "unit": unit,
+        "begin": begin.isoformat(),
+        "end": end.isoformat(),
+        "page-size": max_points,
+        "trim": True,  # as cwms-python: drop null padding outside the series' extent
+    }
+    with upstream_call("/timeseries", operation="timeseries fetch"):
+        payload = cwms_api.get("timeseries", params, api_version=2)
+    payload = require_collection(
+        payload,
+        keys=("values",),
+        endpoint="/timeseries",
+        operation="timeseries fetch",
+        field="ts_id",
+        value=ts_id,
+    )
+    rows = len(payload["values"])
+    # A mirror may omit `total`. The transfer itself is bounded only as far as the server
+    # honors `page-size`; the checks below bound what is normalized and aggregated.
+    total = payload.get("total", rows)
+    more = payload.get("next-page") is not None
+    if type(total) is not int or total < 0:
+        raise _incomplete_window_error(ts_id, f"its row total is malformed ({total!r:.40})")
+    if max(total, rows) > max_points:
+        raise _too_many_points_error(begin, end, total=max(total, rows), max_points=max_points)
+    if more or total != rows:
+        of = f"{total}" if "total" in payload else "an unreported number of"
+        raise _incomplete_window_error(ts_id, f"it holds {rows} of {of} rows")
+    return payload
 
 
-def _truncated_latest_error(ts_id: str) -> CwmsToolsError:
+def _incomplete_window_error(ts_id: str, why: str) -> CwmsToolsError:
     return CwmsToolsError.of(
         ErrorCode.UPSTREAM_ERROR,
-        f"Could not determine the latest value for {ts_id}: the look-back read hit the "
-        f"upstream page cap of {_UPSTREAM_PAGE_SIZE_CAP} points, so its newest points "
-        "were cut off, and a short re-read of the most recent period was also "
-        "truncated or held no value.",
-        field="window_hours",
-        reason=(
-            "Retry with a smaller window_hours, or read a bounded span with "
-            "cwms_get_history (begin_iso/end_iso) and rollup='hourly'."
-        ),
+        f"timeseries fetch: the upstream page for /timeseries is unusable: {why}.",
+        field="ts_id",
+        value=ts_id,
+        reason="Retry. If it fails again, the server may cap its pages: use a shorter window.",
+        endpoints_called=["/timeseries"],
         temporary=True,
-        retry_after_ms=deadline.TIMEOUT_RETRY_AFTER_MS,
+    )
+
+
+def _too_many_points_error(
+    begin: datetime, end: datetime, *, total: int, max_points: int
+) -> CwmsToolsError:
+    days = (end - begin) * (max_points / total) / timedelta(days=1)
+    reason = (
+        "Nothing was summarized. Split the window into shorter ones and read each; a rollup "
+        "does not help, because it reads the same points. At this window's average density, "
+        f"about {days:.3g} days fit in one read."
+    )
+    return CwmsToolsError.of(
+        ErrorCode.USAGE_ERROR,
+        f"The window holds {total:,} points; one history read covers at most {max_points:,}.",
+        reason=reason,
         endpoints_called=["/timeseries"],
     )
 
@@ -150,30 +156,29 @@ def fetch_latest(
     window: timedelta = timedelta(hours=24),
     unit: str = "EN",
 ) -> dict[str, Any]:
-    """Fetch the most recent observation in the last `window`.
+    """Fetch the most recent sample in the last `window`.
 
-    Returns the highest-timestamp row with `value` populated, or None if the
-    window is empty. A read truncated at the upstream page cap loses its NEWEST
-    points, so its last point is not the latest (#240): a short tail anchored at
-    the original end is re-read instead, and only a complete tail holding a value
-    is accepted. Otherwise a temporary `upstream_error` is raised; a stale point
-    is never returned.
+    `latest` is the highest-timestamp row that is not null, or None if the window holds
+    none. When that row's value is malformed (#280) this raises `upstream_error`: an
+    older reading must not be passed off as the current one.
     """
     end = datetime.now(tz=UTC)
-    begin = end - window
-    series = fetch_window(ts_id, office=office, begin=begin, end=end, unit=unit)
-    if not series.get("truncated"):
-        return {**series, "latest": _latest_point(series["values"])}
-    for tail in _tail_windows(ts_id, window):
-        deadline.check()
-        recovered = fetch_window(ts_id, office=office, begin=end - tail, end=end, unit=unit)
-        if recovered.get("truncated"):
-            continue
-        latest = _latest_point(recovered["values"])
-        if latest is not None:
-            return {**recovered, "latest": latest}
-        break  # a complete tail with no value; a shorter one cannot hold more
-    raise _truncated_latest_error(ts_id)
+    series = fetch_window(ts_id, office=office, begin=end - window, end=end, unit=unit)
+    latest = _latest_point(series["values"])
+    if latest is not None and latest.get("malformed"):
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            f"The latest value of {ts_id} (at {latest['timestamp']}) is not a finite number.",
+            field="ts_id",
+            value=ts_id,
+            reason=(
+                "The upstream sample is malformed, so there is no usable current value. "
+                "A history read of this location and parameter still returns the valid "
+                "samples before it."
+            ),
+            endpoints_called=["/timeseries"],
+        )
+    return {**series, "latest": latest}
 
 
 def require_canonical_ts_id(
@@ -322,55 +327,17 @@ def _ghost_location_error(
     )
 
 
-def _next_begin(payload: dict[str, Any]) -> str | None:
-    """RFC3339 timestamp one millisecond after the latest returned point.
-
-    Used as the `begin` of the next slice when a window truncated at the page
-    cap, so the continuation has no duplicate or skipped seam point (CWMS
-    point timestamps are millisecond-resolution).
-    """
-    values = payload.get("values")
-    if not isinstance(values, list):
-        return None
-    last_ms: int | None = None
-    for row in reversed(values):
-        if isinstance(row, list) and row and isinstance(row[0], (int, float)):
-            last_ms = int(row[0])
-            break
-    if last_ms is None:
-        return None
-    return _ms_to_rfc3339(last_ms + 1)
-
-
-def _detect_truncation(payload: dict[str, Any], *, requested_end: datetime) -> bool:
-    """Flag truncation only when the upstream returned the page-cap count AND
-    the last point timestamp is earlier than the requested end of window.
-
-    The bare row-count check is necessary but not sufficient — many small
-    windows naturally return < 300 000 points; many large windows that we
-    fully fulfill happen to return exactly the cap. We also require a gap
-    between the last returned timestamp and the requested end.
-    """
-    values = payload.get("values")
-    if not isinstance(values, list) or len(values) < _UPSTREAM_PAGE_SIZE_CAP:
-        return False
-    last_ms: int | None = None
-    for row in reversed(values):
-        if isinstance(row, list) and row and isinstance(row[0], (int, float)):
-            last_ms = int(row[0])
-            break
-    if last_ms is None:
-        return True  # cap-sized response with no parseable timestamp; safer to flag
-    last_dt = datetime.fromtimestamp(last_ms / 1000, tz=UTC)
-    return last_dt < requested_end
-
-
 def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Convert the upstream `values` array-of-arrays into a list of dicts.
 
     The upstream format is `[ [date_ms, value, quality], ... ]` keyed by
     the `value-columns` field. Our normalized shape carries `timestamp`
-    (RFC3339 UTC), `value` (float|None), and `quality` (int|None).
+    (RFC3339 UTC), `value` (float|None), and `quality` (int|None). A value that is
+    present but not a finite number becomes null and the point carries
+    `malformed: True`, so it stays distinct from a genuine null (#280).
+
+    A row that is not `[date, value, ...]` with a readable date raises: it cannot be
+    placed in time, so dropping it could hide the latest sample or a gap in a summary.
     """
     raw_values = payload.get("values")
     if not isinstance(raw_values, list):
@@ -379,48 +346,54 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     col_names = [c.get("name") for c in cols if isinstance(c, dict)]
     out: list[dict[str, Any]] = []
     for row in raw_values:
-        if not isinstance(row, list) or len(row) < 2:
-            continue
-        ts_ms = row[0]
-        value = row[1]
+        timestamp = _ms_to_rfc3339(row[0]) if isinstance(row, list) and row else None
+        if timestamp is None or len(row) < 2:
+            raise CwmsToolsError.of(
+                ErrorCode.UPSTREAM_ERROR,
+                "timeseries fetch: upstream returned a malformed row for /timeseries.",
+                endpoints_called=["/timeseries"],
+                temporary=True,
+            )
+        value = finite_float(row[1])
         quality = row[2] if len(row) > 2 else None
         _ = col_names  # reserved for future column-aware decoding
-        out.append(
-            {
-                "timestamp": _ms_to_rfc3339(ts_ms),
-                "value": _coerce_float(value),
-                "quality": quality,
-            }
-        )
+        point: dict[str, Any] = {
+            "timestamp": timestamp,
+            "value": value,
+            # Not an integer code: unknown quality, which null already means.
+            "quality": quality if type(quality) is int else None,
+        }
+        if value is None and row[1] is not None:
+            point["malformed"] = True
+        out.append(point)
     return out
 
 
 def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Chronologically latest point with a value and a parseable timestamp.
+    """Chronologically latest non-null point with a parseable timestamp.
+
+    A malformed point counts as non-null, so the caller can see it is the latest.
 
     Unparseable timestamps are never selected; of points at the identical
     instant the last-listed wins.
     """
-    return timeutil.latest_point([v for v in values if v.get("value") is not None])
+    return timeutil.latest_point(
+        [v for v in values if v.get("value") is not None or v.get("malformed")]
+    )
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:
-    if ts_ms is None:
+    """Epoch milliseconds as RFC3339, or None unless `ts_ms` is a whole number of them.
+
+    Rounding a fraction could invent a tie, and `True` would become 1970.
+    """
+    if isinstance(ts_ms, bool) or (isinstance(ts_ms, float) and not ts_ms.is_integer()):
         return None
     try:
         dt = datetime.fromtimestamp(int(ts_ms) / 1000, tz=UTC)
-    except (ValueError, TypeError, OSError):
+    except (ValueError, TypeError, OSError, OverflowError):
         return None
     return dt.isoformat().replace("+00:00", "Z")
-
-
-def _coerce_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 __all__ = [

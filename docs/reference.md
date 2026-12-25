@@ -54,8 +54,15 @@ CURSOR=$(echo "$RESULT" | python -c "import sys,json; print(json.load(sys.stdin)
 cwms-tools --machine place search "Reservoir" --office NWDM --cursor "$CURSOR"
 ```
 
-`value history` returns at most 5,000 raw points per response (the CDA
-upstream separately truncates at 300 000), so even a year of hourly data needs
+`--limit` sets the page size: 1 to 200, default 50. An integer outside that range,
+including `0`, is an `invalid_field` error; there is no unlimited option.
+
+The limit counts rows, not bytes. A row's `co_located` list can be long: browsing all of
+NWDM, where hundreds of locations share one point, a 200-row page can reach about 3 MB. Use
+a smaller page there. A smaller limit shrinks the response but not the work behind it: each
+page ranks the full match list again, from cached catalogs when they are still fresh.
+
+`value history` returns at most 5,000 raw points per response, so even a year of hourly data needs
 more than one call. When a response is cut short it sets `next_begin`. Pass it as `--begin` on the next call to continue the window without
 overlap or gap:
 
@@ -66,6 +73,47 @@ cwms-tools --machine value history NWDM/FTPK/Elev \
 cwms-tools --machine value history NWDM/FTPK/Elev \
   --begin <next_begin> --end 2025-12-31T23:59:59Z
 ```
+
+`next_begin` is the first instant that did not fit. Points that share a timestamp always
+arrive together, so a page can hold slightly fewer than 5,000 points. If the points at one
+timestamp do not fit on a page, or the last page cannot be split before the window end, the
+call fails with `usage_error`; use a rollup. Following `next_begin` recovers every value;
+CDA may trim null points at the edges of each window.
+
+Each response's `summary` and `value_count` cover the whole window it asked for, not just
+the points returned. When you follow `next_begin`, use the first response's summary.
+
+### Limits on history windows
+
+A `value history` or `cwms_get_history` call checks the points it received against the
+count CDA reports, and fails rather than return a partial summary. (A server that reports
+neither a count nor a next page is assumed to have sent everything. The public CDA reports
+a count.) A window that is too large fails with `usage_error` (exit code 2):
+
+| Limit | Applies to | What to do |
+| --- | --- | --- |
+| 400,000 points in the window (over 11 years of 15-minute data) | every rollup | Split the window. A rollup reads the same points, so it does not help. |
+| 5,000 non-empty buckets (208 days hourly, 13.7 years daily) | `hourly`, `daily` | Go from `hourly` to `daily`, or split the window. |
+
+### Malformed values
+
+If CDA sends a value that is not a finite number, `value history` returns that point as
+null with `malformed: true`, leaves it out of `summary` and `buckets`, and counts it in
+`malformed_count`. If the *latest* value is malformed, `value get` fails with
+`upstream_error` instead of returning an older reading, and `value profile` reports the
+error on that sensor.
+
+### Threshold units
+
+`value get --with-status` compares a value with a threshold only when both report the same
+unit. It never converts. A threshold in another or a missing unit is listed in
+`thresholds_unresolved` with reason `unit_mismatch`, and with its value and unit if it was
+read. `status_class` is then `unknown`. `level_lookup_status` is:
+
+- `partial` if some other threshold could be compared;
+- `lookup_failed` if none could, and at least one threshold read failed upstream;
+- `unresolved` if none could, no read failed, and at least one has reason `unit_mismatch`;
+- `no_levels` if none could for other reasons, such as levels that carry no number.
 
 ## MCP
 
@@ -87,11 +135,14 @@ advertises no `listChanged` or `resources.subscribe` and does not serve
 
 ### Resources
 
-- `cwms://capabilities`: server version, fingerprint, tools, and resources.
+- `cwms://capabilities`: server version, fingerprint and what it covers, tools, resources,
+  protocol revisions, the per-call deadline, and cache and cursor behavior.
 - `cwms://offices`: valid office codes, with NW rollup guidance.
 - `cwms://overview`: index of bundled CWMS overview sections.
-- `cwms://overview/{section_id}{?detail}`: summary or full section body.
-- `cwms://overview/{section_id}/chunk/{chunk_id}`: one large-section chunk.
+- `cwms://overview/{section_id}{?detail}`: summary, or with `detail=full` the section body.
+  A large section returns its first chunk; follow `next_chunk_id` through the chunk resource.
+- `cwms://overview/{section_id}/chunk/{chunk_id}`: one large-section chunk,
+  with the section title and summary, and `next_chunk_id` until the last chunk.
 
 ## Environment variables
 

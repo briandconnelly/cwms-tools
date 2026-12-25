@@ -31,17 +31,6 @@ MAX_CURSOR_OFFICES = 200
 #: practice; this bounds a forged cursor's embedded strings.
 MAX_CURSOR_OFFICE_LEN = 32
 
-#: Echo at most this many characters of a bad cursor back to the agent.
-CURSOR_ECHO_MAX = 64
-
-
-def _echo(value: Any) -> str:
-    """Truncate any cursor-derived value for safe echo in an error payload.
-
-    Forged tokens can pass the version/dict check yet embed huge strings in
-    any decoded field, so every echo is stringified and capped."""
-    return str(value)[:CURSOR_ECHO_MAX]
-
 
 def request_hash(parts: dict[str, Any]) -> str:
     """Stable, order-independent short hash of the normalized request."""
@@ -62,13 +51,11 @@ def decode_cursor(token: str) -> dict[str, Any]:
         data = json.loads(raw)
     except (ValueError, TypeError) as exc:
         raise invalid_cursor(
-            f"cursor is not a valid token: {exc}",
-            offending_value=token[:CURSOR_ECHO_MAX],
+            "cursor is not a valid token",
         ) from exc
     if not isinstance(data, dict) or data.get("v") != CURSOR_VERSION:
         raise invalid_cursor(
             "cursor version is unsupported; restart without a cursor",
-            offending_value=token[:CURSOR_ECHO_MAX],
         )
     return data
 
@@ -76,14 +63,14 @@ def decode_cursor(token: str) -> dict[str, Any]:
 def invalid_cursor(
     message: str,
     *,
-    offending_value: Any | None = None,
     repair: RepairHint | None = None,
 ) -> CwmsToolsError:
+    """An `invalid_cursor` error. Never pass it the token or a decoded member: a
+    caller can put any text there, and the only recovery is to restart (#285)."""
     return CwmsToolsError.of(
         ErrorCode.INVALID_CURSOR,
         message,
         field="cursor",
-        value=offending_value,
         reason="Re-issue the original call without `cursor` to restart pagination.",
         repair=repair,
     )
@@ -99,18 +86,15 @@ def validate_continuation(cursor: dict[str, Any], *, kind: str, req: str) -> int
     if cursor.get("kind") != kind:
         raise invalid_cursor(
             "cursor was issued for a different operation",
-            offending_value=_echo(cursor.get("kind")),
         )
     if cursor.get("req") != req:
         raise invalid_cursor(
             "cursor does not match the current query/filters",
-            offending_value=_echo(cursor.get("req")),
         )
     offset = cursor.get("off")
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         raise invalid_cursor(
             "cursor offset is malformed",
-            offending_value=_echo(cursor.get("off")),
         )
     return offset
 
@@ -120,7 +104,6 @@ def ensure_total(cursor: dict[str, Any], *, total: int) -> None:
     if cursor.get("total") != total:
         raise invalid_cursor(
             "result set changed since the cursor was issued (catalog shifted)",
-            offending_value=_echo(cursor.get("total")),
         )
 
 
@@ -134,7 +117,6 @@ def ensure_order(cursor: dict[str, Any], *, order: str) -> None:
     if cursor.get("order") != order:
         raise invalid_cursor(
             "result order changed since the cursor was issued; restart without `cursor`",
-            offending_value=_echo(cursor.get("order")),
         )
 
 
@@ -152,13 +134,11 @@ def coerce_offices(cursor: dict[str, Any]) -> list[str]:
     ):
         raise invalid_cursor(
             "cursor office set is malformed",
-            offending_value="<malformed offices payload>",
         )
     return list(offices)
 
 
 __all__ = [
-    "CURSOR_ECHO_MAX",
     "CURSOR_VERSION",
     "MAX_CURSOR_OFFICES",
     "MAX_CURSOR_OFFICE_LEN",

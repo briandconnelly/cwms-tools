@@ -15,7 +15,6 @@ import json
 import re
 
 import cwms
-import cwms.catalog.catalog as catalog_api
 import pytest
 import requests
 import responses
@@ -227,10 +226,10 @@ def test_retry_error_with_non_transport_cause_is_wrapped(configured, monkeypatch
     """cwms-python 1.1.2+ re-raises `RetryError` itself when the retry cause isn't
     a transport error (it used to unwrap it)."""
 
-    def raise_retry(**_kwargs):
+    def raise_retry(*_args, **_kwargs):
         raise requests.exceptions.RetryError("Max retries exceeded")
 
-    monkeypatch.setattr(catalog_api, "get_locations_catalog", raise_retry)
+    monkeypatch.setattr(cwms.api, "get", raise_retry)
     is_error, payload = _mcp("cwms_browse_region", {"office": "SWT"})
     assert is_error is True
     assert payload["error"]["code"] == "upstream_error"

@@ -182,7 +182,7 @@ def test_project_failure_message_is_bounded_and_keeps_cause(configured, monkeypa
 
 
 # --------------------------------------------------------------------------
-# Levels: listing, single read, seasonal workaround. `core.values` swallows
+# Levels: listing, single read, seasonal read. `core.values` swallows
 # these into `level_lookup_status` (`lookup_failed`/`partial`), so they never reach a surface
 # today — pin the core message so a future caller can't leak them either.
 # --------------------------------------------------------------------------
@@ -211,7 +211,10 @@ def test_fetch_level_value_failure_is_bounded(configured, monkeypatch) -> None:
     monkeypatch.setattr(levels.ll_api, "get_location_level", _raiser(exc))
     with pytest.raises(CwmsToolsError) as info:
         levels.fetch_level_value(
-            "FOSS.Elev.Inst.0.Top of Flood", office="SWT", effective_date=datetime.now(tz=UTC)
+            "FOSS.Elev.Inst.0.Top of Flood",
+            office="SWT",
+            effective_date=datetime.now(tz=UTC),
+            unit="ft",
         )
     env = info.value.envelope
     assert env.code is ErrorCode.UPSTREAM_ERROR
@@ -221,21 +224,20 @@ def test_fetch_level_value_failure_is_bounded(configured, monkeypatch) -> None:
     _assert_no_leak(env.message)
 
 
-def test_seasonal_workaround_failure_is_bounded(configured, monkeypatch) -> None:
+def test_seasonal_failure_is_bounded(configured, monkeypatch) -> None:
     exc = _api_error(502)
-    monkeypatch.setattr(levels.cwms_api, "get", _raiser(exc))
+    monkeypatch.setattr(levels.ll_api.api, "get", _raiser(exc))
     with pytest.raises(CwmsToolsError) as info:
-        levels._seasonal_workaround(
+        levels._seasonal_value(
             level_id="FOSS.Elev.Inst.0.Guide Curve",
             office="SWT",
             effective_date=datetime.now(tz=UTC),
-            unit="EN",
+            unit="ft",
             level_payload={},
         )
     env = info.value.envelope
     assert env.code is ErrorCode.UPSTREAM_ERROR
     assert env.temporary is True
-    assert env.source.workaround == "issue-286"
     assert "502" in env.message
     assert info.value.__cause__ is exc
     _assert_no_leak(env.message)

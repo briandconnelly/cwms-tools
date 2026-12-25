@@ -1,4 +1,4 @@
-"""Paginated catalog browse + enrichment.
+"""Catalog browse + enrichment.
 
 The plan's highest-leverage value-add (§10.2): when an agent asks the catalog
 for matches, the response already carries ghost detection, the publisher
@@ -6,9 +6,9 @@ fingerprint at each location, last-data freshness, and co-located siblings.
 That turns "20 hits, call list_parameters on each" into "20 hits, agent
 immediately knows which carry data".
 
-Implemented as pure wrappers over `cwms.catalog.get_locations_catalog` and
-`cwms.catalog.get_timeseries_catalog`, with the on-disk cache facade in
-front of both. Live CDA hits go through `core.session` for the User-Agent
+Reads `/catalog/LOCATIONS` and `/catalog/TIMESERIES` through `cwms.api.get`,
+one page each (`_read_catalog` explains why not `cwms.catalog`), with the
+on-disk cache facade in front of both. Live CDA hits go through `core.session` for the User-Agent
 + pool-sizing contract.
 """
 
@@ -17,9 +17,9 @@ from __future__ import annotations
 import difflib
 import math
 import re
-from typing import Any
+from typing import Any, Literal
 
-import cwms.catalog.catalog as catalog_api
+import cwms.api as cwms_api
 
 from cwms_tools.core import publishers
 from cwms_tools.core.cache import build_cache_key, get_cache
@@ -43,6 +43,56 @@ MAX_TS_LIKE_BYTES: int = 512
 # (SAM's 58 `Carters*` ids, about 22 bytes each, need three).
 MAX_TS_LIKE_BATCHES: int = 8
 
+# Rows requested per catalog call, sized so every catalog arrives in one page.
+# CDA's catalog cursors are unreliable: measured live on 2026-12-24, paging
+# skipped and repeated rows in both datasets, and later LOCATIONS pages ignored
+# the office filter (NWDM at 5000 per page: 34788 rows, 213 from another office,
+# 4 missing). The largest catalog seen was NWDM's 12500 locations, so this
+# leaves 8x headroom; `_read_catalog` refuses anything larger.
+CATALOG_PAGE_SIZE: int = 100_000
+
+# CDA's group of publicly released timeseries: cwms-python's own default filter
+# for `get_timeseries_catalog`.
+PUBLIC_TS_GROUP: str = "DMZ Include List"
+
+
+def _read_catalog(
+    dataset: Literal["LOCATIONS", "TIMESERIES"],
+    *,
+    office_id: str,
+    like: str | None,
+    include_extents: bool = False,
+) -> Any:
+    """One request for a whole `/catalog/{dataset}`; raise if it needs a second page.
+
+    Bypasses `cwms.catalog`, whose readers always follow page cursors, so a
+    cursor is refused without being followed. The refusal is permanent (a retry
+    gets the same catalog) and callers cache only what this returns.
+    """
+    endpoint = f"/catalog/{dataset}"
+    operation = f"{dataset.lower()} catalog"
+    params: dict[str, Any] = {
+        "office": office_id,
+        "like": like,
+        "page-size": CATALOG_PAGE_SIZE,
+    }
+    if dataset == "TIMESERIES":
+        params["timeseries-group-like"] = PUBLIC_TS_GROUP
+        params["include-extents"] = include_extents
+    with upstream_call(endpoint, operation=operation):
+        payload = cwms_api.get(f"catalog/{dataset}", params, api_version=2)
+    if isinstance(payload, dict) and payload.get("next-page") is not None:
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            f"{operation} for {office_id} is larger than one page of {CATALOG_PAGE_SIZE} "
+            "rows, and the upstream page cursors are unreliable.",
+            field="office_id",
+            value=office_id,
+            endpoints_called=[endpoint],
+            temporary=False,
+        )
+    return payload
+
 
 def get_locations_catalog(
     office_id: str,
@@ -50,7 +100,7 @@ def get_locations_catalog(
     like: str | None = None,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Return the paginated locations catalog for an office. Cached for 6 h."""
+    """Return the complete locations catalog for an office. Cached for 6 h."""
     if office_id in NW_STUBS:
         raise ghost_office_error(office_id)
     cache = get_cache()
@@ -60,11 +110,7 @@ def get_locations_catalog(
         hit = cache.get(key)
         if hit is not None:
             return hit
-    with upstream_call(
-        "/catalog/LOCATIONS", operation="locations catalog", page_selector="entries"
-    ):
-        data = catalog_api.get_locations_catalog(office_id=office_id, like=like)
-    payload = data.json
+    payload = _read_catalog("LOCATIONS", office_id=office_id, like=like)
     if _location_entries(payload) is None:
         raise empty_collection_error(
             endpoint="/catalog/LOCATIONS",
@@ -121,7 +167,7 @@ def get_timeseries_catalog(
     include_extents: bool = False,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Return the paginated ts catalog for an office. Cached for 6 h.
+    """Return the complete ts catalog for an office. Cached for 6 h.
 
     `include_extents` controls whether each row carries the `extents`
     array with `latest-time` / `last-update` / `earliest-time`. The
@@ -141,13 +187,9 @@ def get_timeseries_catalog(
         hit = cache.get(key)
         if hit is not None:
             return hit
-    with upstream_call(
-        "/catalog/TIMESERIES", operation="timeseries catalog", page_selector="entries"
-    ):
-        data = catalog_api.get_timeseries_catalog(
-            office_id=office_id, like=like, include_extents=include_extents
-        )
-    payload = data.json
+    payload = _read_catalog(
+        "TIMESERIES", office_id=office_id, like=like, include_extents=include_extents
+    )
     if _ts_entries(payload) is None:
         raise empty_collection_error(
             endpoint="/catalog/TIMESERIES",

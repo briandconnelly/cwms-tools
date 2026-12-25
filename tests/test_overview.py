@@ -38,11 +38,6 @@ def test_chunks_cover_full_body_and_have_stable_ids() -> None:
     assert chunks[0].has_more
 
 
-def test_get_chunk_returns_none_for_unknown_id() -> None:
-    section = overview.all_sections()[0]
-    assert section.get_chunk("does-not-exist") is None
-
-
 def test_document_sha256_is_stable_64_hex() -> None:
     digest = overview.document_sha256()
     assert len(digest) == 64

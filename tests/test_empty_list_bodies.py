@@ -135,33 +135,6 @@ def test_catalog_parsers_distinguish_empty_from_unrecognized() -> None:
         assert parse("<html>") is None
 
 
-@CATALOGS
-@EMPTY_BODIES
-def test_catalog_empty_later_page_raises_temporary(configured, mocked, fetch, path, status) -> None:
-    """An empty body on page 2+ makes cwms-python index `{}` by its selector;
-    the KeyError must surface as an envelope, not a raw exception."""
-    url = f"{API_ROOT}{path}"
-    mocked.add(responses.GET, url, json={"entries": [{"name": "FOSS"}], "next-page": "p2"})
-    mocked.add(responses.GET, url, body="", status=status)
-    with pytest.raises(CwmsToolsError) as ex_info:
-        fetch("SWT")
-    env = ex_info.value.envelope
-    assert env.code is ErrorCode.UPSTREAM_ERROR
-    assert env.temporary is True
-    assert "empty page" in env.message
-    assert env.source.endpoints_called == [f"/{path}"]
-    assert _calls_to(mocked, path) == 2
-
-
-def test_catalog_pages_merge_when_every_page_is_real(configured, mocked) -> None:
-    """Control for the paging test: two real pages merge and cache."""
-    url = f"{API_ROOT}catalog/LOCATIONS"
-    mocked.add(responses.GET, url, json={"entries": [{"name": "A"}], "next-page": "p2"})
-    mocked.add(responses.GET, url, json={"entries": [{"name": "B"}]})
-    payload = catalog.get_locations_catalog("SWT")
-    assert [r["name"] for r in payload["entries"]] == ["A", "B"]
-
-
 @pytest.mark.parametrize("page_selector", [None, "entries"], ids=["unpaged", "paged"])
 def test_upstream_call_only_translates_the_page_selector_key_error(page_selector) -> None:
     with pytest.raises(KeyError), upstream_call("/x", operation="op", page_selector=page_selector):
@@ -248,7 +221,7 @@ def test_fetch_level_value_empty_body_raises(configured, mocked, status) -> None
     at = datetime(2026, 5, 17, tzinfo=UTC)
 
     with pytest.raises(CwmsToolsError) as ex_info:
-        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     env = ex_info.value.envelope
     assert env.code is ErrorCode.UPSTREAM_ERROR
     assert env.temporary is True
@@ -257,28 +230,26 @@ def test_fetch_level_value_empty_body_raises(configured, mocked, status) -> None
     assert (env.details.field, env.details.value) == ("level_id", LEVEL_ID)
 
     # Control: a real constant level resolves.
-    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     assert (result["variety"], result["value"]) == ("constant", 1652.0)
 
 
 @EMPTY_BODIES
-def test_seasonal_workaround_empty_body_raises(configured, mocked, status) -> None:
+def test_seasonal_empty_body_raises(configured, mocked, status) -> None:
     mocked.add(responses.GET, LEVEL_CONFIG_URL, json=SEASONAL_CONFIG)
     mocked.add(responses.GET, LEVEL_TS_URL, body="", status=status)
     mocked.add(responses.GET, LEVEL_TS_URL, json={"units": "ft", "values": []})
     at = datetime(2026, 5, 17, tzinfo=UTC)
 
     with pytest.raises(CwmsToolsError) as ex_info:
-        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     _assert_empty_collection(
         ex_info, endpoint=f"/levels/{LEVEL_ID}/timeseries", field="level_id", value=LEVEL_ID
     )
-    assert ex_info.value.envelope.source.workaround == "issue-286"
 
     # Control: a real empty window is still a value-less seasonal result.
-    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     assert (result["variety"], result["value"]) == ("seasonal", None)
-    assert result["source_workaround"] == "issue-286"
 
 
 # --------------------------------------------------------------------------
@@ -302,7 +273,6 @@ def test_fetch_window_empty_body_raises(configured, mocked, status) -> None:
     # Control: a real empty window is an empty observation window, not an error.
     result = timeseries.fetch_window(TS_ID, office="SWT", begin=BEGIN, end=END)
     assert result["values"] == []
-    assert result["truncated"] is False
 
 
 @EMPTY_BODIES

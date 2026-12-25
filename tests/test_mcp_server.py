@@ -98,7 +98,12 @@ def test_capabilities_include_per_tool_error_codes(server) -> None:
     assert set(per_tool) == set(payload["tools"])
     # Spot-check a few accurate mappings.
     assert "usage_error" in per_tool["cwms_browse_region"]  # partial bbox
-    assert per_tool["cwms_get_overview_section"] == ["not_found", "usage_error", "wrapper_bug"]
+    assert per_tool["cwms_get_overview_section"] == [
+        "invalid_field",
+        "not_found",
+        "usage_error",
+        "wrapper_bug",
+    ]
     assert "invalid_field" in per_tool["cwms_get_history"]  # bad begin/end
     # Per-tool codes are a subset of the global enum.
     global_codes = set(payload["error_codes"])
@@ -489,7 +494,8 @@ def test_capabilities_document_completion_fallback():
 
 def test_list_offices_tool_is_registered_and_matches_resource(server) -> None:
     """#65 F2: office-code discovery needs a tool fallback for clients that
-    cannot browse MCP resources — mirrors `cwms://offices` field-for-field."""
+    cannot browse MCP resources — mirrors `cwms://offices` field-for-field,
+    plus the `ok` every tool result carries."""
 
     async def go_tools():
         tools = await server.list_tools()
@@ -509,7 +515,7 @@ def test_list_offices_tool_is_registered_and_matches_resource(server) -> None:
     assert sc is not None
     branch = sc.get("result", sc)
     resource_payload = _read_json(server, "cwms://offices")
-    assert branch == resource_payload
+    assert branch == {"ok": True, **resource_payload}
 
 
 def test_list_offices_tool_omits_absent_fields_on_fallback_records(
@@ -539,7 +545,11 @@ def test_list_offices_tool_omits_absent_fields_on_fallback_records(
 def test_capabilities_advertise_list_offices_tool(server) -> None:
     payload = _read_json(server, "cwms://capabilities")
     assert "cwms_list_offices" in payload["tools"]
-    assert payload["tool_error_codes"]["cwms_list_offices"] == ["upstream_error", "wrapper_bug"]
+    assert payload["tool_error_codes"]["cwms_list_offices"] == [
+        "invalid_field",
+        "upstream_error",
+        "wrapper_bug",
+    ]
     assert payload["tool_latency"]["cwms_list_offices"] == "cached"
 
 

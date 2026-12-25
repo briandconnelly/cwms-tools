@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import re
 import threading
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
@@ -24,9 +25,11 @@ from cwms_tools.core import (
     publishers,
     timeseries,
     timeutil,
+    units,
 )
-from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairIntent
 from cwms_tools.core.models import Rollup
+from cwms_tools.core.numeric import finite_float
 
 #: Allowed `rollup` modes for `get_history`, derived from the `Rollup` enum so
 #: the enum stays the single source of truth (no drift). `raw` returns every
@@ -34,12 +37,21 @@ from cwms_tools.core.models import Rollup
 ROLLUP_MODES: tuple[str, ...] = tuple(r.value for r in Rollup)
 
 #: Hard cap on raw points returned in `values` under `rollup='raw'` (the
-#: default). The upstream 300 000-point page cap (`core.timeseries`) only
-#: bounds upstream fetch size, not response size — a naive default call over
-#: a long window on a 15-minute series can still return tens of thousands of
-#: rows, a context bomb for the caller (#66). `value_count` still reports the
-#: true (uncapped) count fetched; only the `values` array is capped.
+#: default). A naive default call over a long window on a 15-minute series can
+#: otherwise return tens of thousands of rows, a context bomb for the caller
+#: (#66). `value_count` still reports the true (uncapped) count fetched; only
+#: the `values` array is capped.
 MAX_RAW_HISTORY_POINTS = 5_000
+
+#: Most upstream rows one history read may cover, in any rollup (#278): over 11 years of
+#: 15-minute data. A larger window is refused before its rows are processed. This bounds
+#: work and memory (one page of about 34 bytes per row, then one dict per row), not time.
+#: `get_value` is outside it: its window is limited to 366 days instead.
+MAX_HISTORY_POINTS = 400_000
+
+#: Most `hourly`/`daily` buckets returned (#278): 208 days of hours, 13.7 years of days.
+#: Counts non-empty buckets, so a sparse series may cover a longer window.
+MAX_HISTORY_BUCKETS = 5_000
 
 # How long the threshold/status lookup is allowed to take before the caller
 # is given back an unclassified value. CWMS's `/levels` endpoint is
@@ -84,8 +96,12 @@ def get_value(
       incomplete data is never reported); the resolved thresholds stay in
       `thresholds_active` so a crossed one is still visible, and
       `thresholds_unresolved` names the rest with a reason each.
+    - `"unresolved"`: levels apply but none could be compared, at least one because its
+      unit or the observation's is missing or they differ (`thresholds_unresolved` reason
+      `unit_mismatch`, #277). Units are never converted. When the observation has no unit
+      the levels are not read, so no entry carries a value.
     - `"no_levels"`: the listing succeeded, nothing resolved and no level read
-      failed upstream (none defined, or none carries a numeric value);
+      failed upstream (none defined, or none carries a finite number);
       `thresholds_unresolved` may be non-empty. Retrying will not change it.
     - `"lookup_failed"`: the upstream lookup failed: the listing failed or could not be
       read completely (a failed later page, repeated or malformed cursor, exhausted page
@@ -139,7 +155,8 @@ def get_value(
             location=location,
             parameter=parameter,
             observation=observation,
-            unit=series.get("unit", unit),
+            # Not `unit`: that falls back to the requested system when CDA names none.
+            unit=series.get("measured_unit") or "",
             at=observed_at,
         )
 
@@ -157,8 +174,9 @@ def get_value(
         "level_lookup_status": level_lookup_status,
         "thresholds_unresolved": thresholds_unresolved,
         "level_lookup_temporary": level_lookup_temporary,
-        "truncated": series.get("truncated", False),
-        "truncation_hint": series.get("truncation_hint"),
+        # Kept for the response contract: a latest-value read is always complete.
+        "truncated": False,
+        "truncation_hint": None,
     }
 
 
@@ -341,7 +359,7 @@ def _profile_entry(
     window: timedelta,
     unit: str,
 ) -> dict[str, Any]:
-    """One profile row: depth metadata plus the sensor's latest observation.
+    """One profile row: depth metadata plus the sensor's latest value.
 
     A per-sensor failure degrades to `value: null` with an `error` code rather
     than failing the whole profile, so one dead sensor doesn't sink the read.
@@ -387,20 +405,24 @@ _DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def parse_rfc3339(value: str, *, field: str) -> datetime:
-    """Parse a surface timestamp argument; reject garbage and timezone-less input (#167)."""
+    """Parse a surface timestamp argument; reject garbage and timezone-less input (#167).
+
+    Text that does not parse could be anything, so the error omits it, along with
+    the parser's own message, which quotes it (#285). A naive timestamp did parse
+    and is echoed.
+    """
     text = value.strip()
     if text[-1:] in ("z", "Z"):  # RFC3339 s5.6 allows lowercase t/z
         text = text[:-1] + "+00:00"
     try:
         parsed = datetime.fromisoformat(text.replace("t", "T", 1))
-    except ValueError as exc:
+    except ValueError:
         raise CwmsToolsError.of(
             ErrorCode.INVALID_FIELD,
-            f"Could not parse {field} as RFC3339: {exc}",
+            f"Could not parse {field} as RFC3339.",
             field=field,
-            value=value,
             reason=_TZ_HINT,
-        ) from exc
+        ) from None
     if parsed.tzinfo is None:
         if _DATE_ONLY.fullmatch(text):
             fix = f"A full date-time with timezone is required, e.g. {text}T00:00:00Z."
@@ -458,6 +480,10 @@ def get_history(
 ) -> dict[str, Any]:
     """Windowed history for one (office, location, parameter).
 
+    A window with more than `MAX_HISTORY_POINTS` upstream rows, or a rollup with more
+    than `MAX_HISTORY_BUCKETS` buckets, is a `usage_error`: a successful `summary` always
+    covers the full requested window (#278).
+
     `rollup` controls the value shape (token cost): `raw` (default) returns
     every point up to `MAX_RAW_HISTORY_POINTS`; `hourly`/`daily` server-side
     downsample to per-bucket min/max/mean/count, so a trend question over a
@@ -469,9 +495,8 @@ def get_history(
     if rollup not in ROLLUP_MODES:
         raise CwmsToolsError.of(
             ErrorCode.USAGE_ERROR,
-            f"Unknown rollup {rollup!r}.",
+            "Unknown rollup.",
             field="rollup",
-            value=rollup,
             reason=f"Use one of: {', '.join(ROLLUP_MODES)}.",
         )
     office = offices.require_known_office(office)
@@ -479,8 +504,16 @@ def get_history(
     bucket_tz = _bucket_timezone(begin) if rollup != "raw" else None
     tsid = timeseries.require_canonical_ts_id(office, location, parameter)
     parts = publishers.parse_ts_id(tsid)
-    series = timeseries.fetch_window(tsid, office=office, begin=begin, end=end, unit=unit)
-    values = series["values"]
+    asked_begin, asked_end = _whole_seconds(begin, end)
+    series = timeseries.fetch_window(
+        tsid,
+        office=office,
+        begin=asked_begin,
+        end=asked_end,
+        unit=unit,
+        max_points=MAX_HISTORY_POINTS,
+    )
+    values = _points_in_window(series["values"], begin=begin, end=end)
     response: dict[str, Any] = {
         "ts_id": tsid,
         "office_id": office,
@@ -492,37 +525,29 @@ def get_history(
         "end": series["end"],
         "rollup": rollup,
         "value_count": len(values),
+        "malformed_count": sum(1 for v in values if v.get("malformed")) or None,
         "summary": _summarize(values),
-        "truncated": series.get("truncated", False),
-        "truncation_hint": series.get("truncation_hint"),
-        "next_begin": series.get("next_begin"),
+        "truncated": False,
+        "truncation_hint": None,
+        "next_begin": None,
     }
     if rollup == "raw":
-        upstream_truncated = series.get("truncated", False)
-        capped, cap_truncated, cap_next_begin = _cap_raw_points(values)
-        response["values"] = capped
-        if cap_truncated:
-            # The local response cap is always tighter than the upstream
-            # page cap (MAX_RAW_HISTORY_POINTS << 300 000), so it takes
-            # precedence over series["truncated"]/next_begin when it fires:
-            # the caller needs to resume right after the last point actually
-            # returned, not after whatever the upstream fetch covered.
+        response["values"], next_begin = _cap_raw_points(values, begin=begin, end=end)
+        if next_begin is not None:
             response["truncated"] = True
-            response["next_begin"] = cap_next_begin
-            response["truncation_hint"] = _raw_cap_truncation_hint(
-                upstream_truncated=upstream_truncated, next_begin=cap_next_begin
-            )
+            response["next_begin"] = next_begin
+            response["truncation_hint"] = _raw_cap_truncation_hint(len(response["values"]))
     else:
         # Rolled-up: omit the raw points (the whole point is fewer rows) and
         # return the per-bucket aggregates instead.
-        # Buckets align to begin's fixed UTC offset (#266), and so does a
-        # continuation `next_begin`, so following it keeps the same frame.
+        # Buckets align to begin's fixed UTC offset (#266).
         assert bucket_tz is not None
         response["values"] = []
-        response["buckets"] = _bucketize(values, rollup, bucket_tz)
+        buckets = _bucketize(values, rollup, bucket_tz)
+        if buckets is None:
+            raise _too_many_buckets_error(rollup, begin, end)
+        response["buckets"] = buckets
         response["bucket_offset"] = _format_offset(bucket_tz)
-        if response["next_begin"]:
-            response["next_begin"] = _in_offset(response["next_begin"], bucket_tz)
     return response
 
 
@@ -560,98 +585,131 @@ def _format_offset(tz: timezone) -> str:
     return f"{sign}{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-def _rfc3339(dt: datetime, *, ms: bool = False) -> str:
-    """RFC3339 in `dt`'s own offset, `Z` for UTC; optional millisecond precision."""
-    text = dt.isoformat(timespec="milliseconds" if ms else "seconds")
+def _rfc3339(dt: datetime) -> str:
+    """RFC3339 in `dt`'s own offset, `Z` for UTC, to the second."""
+    text = dt.isoformat(timespec="seconds")
     return text[:-6] + "Z" if text.endswith("+00:00") else text
 
 
-def _in_offset(timestamp: str, tz: timezone) -> str:
-    """Re-encode an RFC3339 instant in `tz`, keeping millisecond precision."""
-    try:
-        dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except ValueError:
-        return timestamp
-    return _rfc3339(dt.astimezone(tz), ms=dt.microsecond != 0)
-
-
 def _cap_raw_points(
-    values: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], bool, str | None]:
-    """Cap raw points to `MAX_RAW_HISTORY_POINTS`, oldest-first.
+    values: list[dict[str, Any]], *, begin: datetime, end: datetime
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Cap raw points to `MAX_RAW_HISTORY_POINTS`, oldest first: `(points, next_begin)`.
 
-    Points are sorted by timestamp before capping — the upstream fetch is
-    normally already chronological, but sorting defensively guarantees the
-    kept prefix really is the earliest N points, so `next_begin` (derived
-    from the last *kept* point) can't skip an out-of-order point that would
-    otherwise have sorted past the naive slice boundary. Points with a
-    missing/unparseable timestamp sort last (can't be ordered), so they
-    don't displace genuinely-earliest data ahead of the cap.
+    Points sharing a timestamp are all kept and never split across pages (#279): the
+    page ends before the first instant that does not fit whole, and `next_begin` is that
+    instant, so following it returns every remaining value exactly once (null padding at
+    a window edge may be trimmed upstream). `next_begin` is
+    None when nothing was cut.
 
-    Returns `(points, was_capped, next_begin)`. `next_begin` is one
-    millisecond after the last *returned* point's timestamp (mirroring
-    `core.timeseries._next_begin`'s seam-avoidance), so a follow-up call
-    with `begin_iso=next_begin` has no duplicate or skipped point. It is
-    `None` only when every kept point lacks a parseable timestamp.
+    The window end is inclusive but a window may not be empty, so `next_begin` must be
+    before `end`: when only points at `end` remain, the last kept instant moves to the
+    next page with them. Raises rather than return a page that cannot be continued.
     """
     if len(values) <= MAX_RAW_HISTORY_POINTS:
-        return values, False, None
+        return values, None
     ordered = sorted(values, key=_timestamp_sort_key)
-    capped = ordered[:MAX_RAW_HISTORY_POINTS]
-    return capped, True, _next_begin_from_points(capped)
+    keys = [_timestamp_sort_key(point) for point in ordered]
+    if keys[-1][0]:  # unparseable timestamps sort last and could never be paged to
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            "The window needs more than one page, but some of its points have no usable "
+            "timestamp, so no continuation would reach them.",
+            reason=f"Narrow the window to at most {MAX_RAW_HISTORY_POINTS:,} points.",
+            endpoints_called=["/timeseries"],
+        )
+    cut = bisect_left(keys, keys[MAX_RAW_HISTORY_POINTS])
+    if cut and keys[cut][1] >= end.timestamp():
+        cut = bisect_left(keys, keys[cut - 1])
+    if not cut:
+        raise CwmsToolsError.of(
+            ErrorCode.USAGE_ERROR,
+            f"More than {MAX_RAW_HISTORY_POINTS:,} points fall at or next to "
+            f"{ordered[0]['timestamp']}, too many for one raw page, and a page never splits "
+            "points that share a timestamp.",
+            field="rollup",
+            value="raw",
+            reason="Use a rollup, which aggregates every point. Its begin offset must be whole "
+            "minutes.",
+            repair_intent=_daily_rollup_intent(begin, end),
+            endpoints_called=["/timeseries"],
+        )
+    first_left = _parse_point_timestamp(ordered[cut])
+    assert first_left is not None  # every timestamp parsed, checked above
+    return ordered[:cut], first_left.isoformat().replace("+00:00", "Z")
+
+
+def _whole_seconds(begin: datetime, end: datetime) -> tuple[datetime, datetime]:
+    """The smallest whole-second window that covers `[begin, end]`.
+
+    CDA drops the fraction of both bounds (measured 2026-12-24): a window beginning at
+    03:00:00.5 returns the 03:00:00 point, and one ending at 04:00:00.5 stops at 04:00:00.
+    """
+    ceiling = end if not end.microsecond else end.replace(microsecond=0) + timedelta(seconds=1)
+    return begin.replace(microsecond=0), ceiling
+
+
+def _points_in_window(
+    values: list[dict[str, Any]], *, begin: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """The points inside the exact, inclusive window; raises for any nobody asked for.
+
+    `_whole_seconds` asks for up to a second too much at each end. Keeping those points
+    would summarize data outside the window and repeat points after a fractional
+    `next_begin`. A point beyond even that means the server ignored the bounds.
+    """
+    first, last = _whole_seconds(begin, end)
+    kept = []
+    for point in values:
+        at = _parse_point_timestamp(point)
+        if at is not None and not first <= at <= last:
+            raise CwmsToolsError.of(
+                ErrorCode.UPSTREAM_ERROR,
+                "Upstream returned points from outside the requested window.",
+                reason="Retry. If it fails again, the server does not honor the window bounds.",
+                endpoints_called=["/timeseries"],
+                temporary=True,
+            )
+        if at is None or begin <= at <= end:
+            kept.append(point)
+    return kept
+
+
+def _daily_rollup_intent(begin: datetime, end: datetime) -> RepairIntent | None:
+    """Retry with `rollup='daily'`, only when that request cannot be refused itself."""
+    if (begin.utcoffset() or timedelta(0)) % timedelta(minutes=1):
+        return None  # see `_bucket_timezone`
+    if (end - begin).days + 2 > MAX_HISTORY_BUCKETS:
+        return None
+    return RepairIntent("aggregate_by_day", {"rollup": Rollup.DAILY.value})
+
+
+def _too_many_buckets_error(rollup: str, begin: datetime, end: datetime) -> CwmsToolsError:
+    intent = _daily_rollup_intent(begin, end) if rollup == Rollup.HOURLY.value else None
+    return CwmsToolsError.of(
+        ErrorCode.USAGE_ERROR,
+        f"The window needs more than {MAX_HISTORY_BUCKETS:,} {rollup} buckets, the most one "
+        "response returns.",
+        field="rollup",
+        value=rollup,
+        reason=("Use rollup 'daily', or split" if intent else "Split")
+        + " the window into shorter ones and read each.",
+        repair_intent=intent,
+        endpoints_called=["/timeseries"],
+    )
 
 
 _parse_point_timestamp = timeutil.parse_point_timestamp
 _timestamp_sort_key = timeutil.timestamp_sort_key
 
 
-def _next_begin_from_points(points: list[dict[str, Any]]) -> str | None:
-    for point in reversed(points):
-        parsed = _parse_point_timestamp(point)
-        if parsed is None:
-            continue
-        return (parsed + timedelta(milliseconds=1)).isoformat().replace("+00:00", "Z")
-    return None
-
-
-def _raw_cap_truncation_hint(*, upstream_truncated: bool, next_begin: str | None) -> str:
-    """Build the `truncation_hint` for a raw-mode response the local cap trimmed.
-
-    Three cases: the upstream fetch was also clipped (rollup can't recover
-    full-window coverage — see `get_history`'s docstring); a continuation
-    timestamp is available (the common case); or, only when every kept point
-    lacked a parseable timestamp, no continuation timestamp exists at all.
-    """
-    if upstream_truncated:
-        # The upstream fetch itself was clipped at its page cap before
-        # reaching the requested window end, so `summary` (and any
-        # `rollup='hourly'/'daily'` retry) can only ever cover that fetched
-        # prefix, not the full requested window — don't claim otherwise.
-        base = (
-            f"response capped at {MAX_RAW_HISTORY_POINTS} raw points, and the "
-            "upstream fetch itself hit its page cap before reaching the "
-            "requested window end — `summary` reflects only the fetched "
-            "prefix, not the full requested window."
-        )
-        continuation = (
-            "Retry with begin_iso=<next_begin> and repeat until `truncated` "
-            "is false to cover the rest."
-            if next_begin is not None
-            else "No continuation timestamp could be derived; narrow the window and re-request."
-        )
-        return f"{base} {continuation}"
-    if next_begin is not None:
-        return (
-            f"response capped at {MAX_RAW_HISTORY_POINTS} raw points; retry "
-            "with begin_iso=<next_begin> to continue, or set "
-            "rollup='hourly'/'daily' for a compact per-bucket summary of the "
-            "full requested window in one call."
-        )
+def _raw_cap_truncation_hint(returned: int) -> str:
+    """Build the `truncation_hint` for a raw-mode response the local cap trimmed."""
     return (
-        f"response capped at {MAX_RAW_HISTORY_POINTS} raw points but no "
-        "continuation timestamp could be derived; narrow the window and "
-        "re-request, or set rollup='hourly'/'daily' for a compact per-bucket "
-        "summary of the full requested window in one call."
+        f"returned the first {returned:,} raw points (cap {MAX_RAW_HISTORY_POINTS:,}); retry "
+        "with `next_begin` as the new begin (MCP begin_iso, CLI --begin) to continue, or set "
+        "rollup='hourly'/'daily' for per-bucket aggregates of the full requested window "
+        f"(at most {MAX_HISTORY_BUCKETS:,} buckets)."
     )
 
 
@@ -684,14 +742,15 @@ def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 def _bucketize(
     values: list[dict[str, Any]], rollup: str, tz: timezone = UTC
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Group points into hour/day buckets in fixed offset `tz` with min/max/mean/count.
 
     Buckets are half-open intervals floored to the hour (`hourly`) or calendar
     day (`daily`) in `tz` — the request's begin offset (#266), not the series'
     local timezone, and fixed across DST. The bucket `timestamp` is the
     interval start, spelled in `tz`. Only numeric observations contribute;
-    empty buckets are not emitted.
+    empty buckets are not emitted. Returns None as soon as more than
+    `MAX_HISTORY_BUCKETS` are needed.
     """
     buckets: dict[str, dict[str, Any]] = {}
     for point in values:
@@ -705,6 +764,8 @@ def _bucketize(
         agg = buckets.get(key)
         fvalue = float(value)
         if agg is None:
+            if len(buckets) >= MAX_HISTORY_BUCKETS:
+                return None
             buckets[key] = {
                 "timestamp": key,
                 "min": fvalue,
@@ -762,6 +823,9 @@ class LevelOutcome:
     reason: str | None = None
     #: For `fetch_failed`: the upstream envelope's `temporary` flag (a retry may help).
     temporary: bool | None = None
+    #: For `unit_mismatch`: what the level reported, so the threshold is not lost.
+    value: float | None = None
+    unit: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -769,13 +833,20 @@ class LevelOutcome:
 
 
 #: Why a level did not resolve: the value fetch raised upstream, the listing row lacked
-#: its ids, or the level carries no numeric value (unsupported variety, e.g. timeseries
-#: or virtual levels, or a non-numeric payload).
+#: its ids, the level carries no finite number (unsupported variety, e.g. timeseries
+#: or virtual levels, or a non-numeric payload), or its unit is not known to be the
+#: observation's.
 REASON_FETCH_FAILED = "fetch_failed"
 REASON_MALFORMED = "malformed_row"
 REASON_NO_NUMERIC_VALUE = "no_numeric_value"
+REASON_UNIT_MISMATCH = "unit_mismatch"
 _UNIDENTIFIED = "<unidentified>"
-UNRESOLVED_REASONS = (REASON_FETCH_FAILED, REASON_MALFORMED, REASON_NO_NUMERIC_VALUE)
+UNRESOLVED_REASONS = (
+    REASON_FETCH_FAILED,
+    REASON_MALFORMED,
+    REASON_NO_NUMERIC_VALUE,
+    REASON_UNIT_MISMATCH,
+)
 
 
 @dataclass(frozen=True)
@@ -897,7 +968,8 @@ def _resolve_thresholds_with_timeout(
     Returns `(thresholds_active, status_class, level_lookup_status, thresholds_unresolved,
     level_lookup_temporary)`.
     `level_lookup_status` is one of: `computed` (every applicable level resolved),
-    `partial` (some did not: class is forced to `unknown`), `timed_out`, `no_levels`
+    `partial` (some did not: class is forced to `unknown`), `timed_out`, `unresolved`
+    (levels apply but none is known to be in the observation's unit), `no_levels`
     (listing succeeded, nothing resolved, no upstream failure) or `lookup_failed`
     (listing failed or was incomplete, or nothing resolved and at least one read failed
     upstream; the
@@ -934,6 +1006,10 @@ def _classify_raw(raw: RawThresholds, observation: float) -> _Classified:
             entry: dict[str, Any] = {"level_id": o.level_id, "reason": o.reason}
             if o.reason == REASON_FETCH_FAILED:
                 entry["temporary"] = bool(o.temporary)
+            if o.value is not None:
+                entry["value"] = o.value
+            if o.unit is not None:
+                entry["unit"] = o.unit
             unresolved.append(entry)
     status_class, thresholds = levels.classify(observation, list(raw.candidates))
     if not thresholds:
@@ -941,8 +1017,10 @@ def _classify_raw(raw: RawThresholds, observation: float) -> _Classified:
             # Nothing resolved and at least one level failed upstream: a retry may help.
             temps = [bool(o.temporary) for o in raw.outcomes if o.reason == REASON_FETCH_FAILED]
             return [], "unknown", "lookup_failed", unresolved, any(temps)
+        if any(o.reason == REASON_UNIT_MISMATCH for o in raw.outcomes):
+            return [], "unknown", "unresolved", unresolved, None
         # Nothing usable and nothing failed upstream: none defined, or none carries a
-        # numeric value. A retry cannot change that.
+        # finite number. A retry cannot change that.
         return [], "unknown", "no_levels", unresolved, None
     if unresolved:
         # A reassuring class from incomplete data is worse than none: the unresolved
@@ -962,6 +1040,10 @@ def _resolve_raw(
     """Find every level matching `<location>.<parameter>.*` and fetch its value at `at`.
 
     One applicable revision per level id is evaluated. Observation-independent.
+
+    `unit` is the unit CDA reported for the observation, blank when it reported none. A
+    level becomes a candidate only when its own reported unit is the same (#277). With no
+    usable observation unit nothing can be compared, so no level is read.
     """
     try:
         listing = levels.list_levels(office, location=location, parameter=parameter)
@@ -984,6 +1066,9 @@ def _resolve_raw(
                 LevelOutcome(str(level_id or specified or _UNIDENTIFIED), REASON_MALFORMED)
             )
             continue
+        if units.physical_unit(unit) is None:
+            outcomes.append(LevelOutcome(level_id, REASON_UNIT_MISMATCH))
+            continue
         revision = _coerce_dt(row.get("level-date") or row.get("levelDate")) or at
         try:
             level_value = levels.fetch_level_value(
@@ -994,17 +1079,23 @@ def _resolve_raw(
                 LevelOutcome(level_id, REASON_FETCH_FAILED, temporary=exc.envelope.temporary)
             )
             continue
-        value = level_value.get("value")
-        if not isinstance(value, (int, float)):
+        value = finite_float(level_value.get("value"))
+        if value is None:
             outcomes.append(LevelOutcome(level_id, REASON_NO_NUMERIC_VALUE))
+            continue
+        level_unit = level_value.get("unit")
+        if not units.same_unit(level_unit, unit):
+            outcomes.append(
+                LevelOutcome(level_id, REASON_UNIT_MISMATCH, value=value, unit=level_unit)
+            )
             continue
         outcomes.append(LevelOutcome(level_id))
         candidates.append(
             {
                 "specified_level_id": specified,
                 "level_id": level_id,
-                "value": float(value),
-                "unit": level_value.get("unit", unit),
+                "value": value,
+                "unit": level_unit,
                 "source_workaround": level_value.get("source_workaround"),
             }
         )

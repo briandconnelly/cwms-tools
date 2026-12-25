@@ -83,6 +83,20 @@ class SourceMeta(CompactDumpMixin, BaseModel):
     )
 
 
+def _require_ok(schema: dict[str, Any]) -> None:
+    """Publish `ok` as required: it has a default, but every result carries it."""
+    schema["properties"]["ok"].pop("default", None)
+    schema["required"] = ["ok", *schema.get("required", [])]
+
+
+class SuccessResponse(BaseModel):
+    """Base of every tool's success model: `ok: true`, the field agents branch on (#285)."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_require_ok)
+
+    ok: Literal[True] = True
+
+
 class ErrorRef(BaseModel):
     """The in-band `{ok: false, error: {...}}` envelope returned by tool handlers.
 
@@ -274,12 +288,11 @@ class ScopeNote(CompactDumpMixin, BaseModel):
     tool: str
 
 
-class SearchPlacesResponse(CompactDumpMixin, BaseModel):
+class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_search_places`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     query: str
     office: str | list[str] | None = None
     offices_searched: list[str] = Field(default_factory=list)
@@ -339,9 +352,9 @@ class SearchPlacesResponse(CompactDumpMixin, BaseModel):
             "through the rest via `has_more`/`next_cursor` instead."
         ),
     )
-    limit: int | None = Field(
-        default=None,
-        description="The applied result cap (null means no cap).",
+    limit: int = Field(
+        default=50,
+        description="The applied page size.",
     )
     has_more: bool = Field(
         default=False,
@@ -363,12 +376,11 @@ class PublisherFingerprint(CompactDumpMixin, BaseModel):
     parameters: list[str]
 
 
-class DescribePlaceResponse(CompactDumpMixin, BaseModel):
+class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_describe_place`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office_id: str
     name: str
     location: dict[str, Any] = Field(
@@ -449,12 +461,11 @@ class PublisherAtPlace(CompactDumpMixin, BaseModel):
     ts_count: int
 
 
-class ListParametersResponse(CompactDumpMixin, BaseModel):
+class ListParametersResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_list_parameters`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office_id: str
     name: str
     ts_count: int
@@ -471,12 +482,11 @@ class ListParametersResponse(CompactDumpMixin, BaseModel):
     source: SourceMeta
 
 
-class BrowseRegionResponse(CompactDumpMixin, BaseModel):
+class BrowseRegionResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_browse_region`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office: str
     bbox: dict[str, float] | None = None
     state: str | None = None
@@ -503,9 +513,9 @@ class BrowseRegionResponse(CompactDumpMixin, BaseModel):
             "through the rest via `has_more`/`next_cursor` instead."
         ),
     )
-    limit: int | None = Field(
-        default=None,
-        description="The applied result cap (null means no cap).",
+    limit: int = Field(
+        default=50,
+        description="The applied page size.",
     )
     truncation_hint: str | None = Field(
         default=None,
@@ -556,6 +566,7 @@ class LevelLookupStatus(StrEnum):
     COMPUTED = "computed"
     TIMED_OUT = "timed_out"
     PARTIAL = "partial"
+    UNRESOLVED = "unresolved"
     NO_LEVELS = "no_levels"
     LOOKUP_FAILED = "lookup_failed"
 
@@ -588,23 +599,27 @@ class UnresolvedThreshold(CompactDumpMixin, BaseModel):
         default=None,
         description="fetch_failed only: the upstream error's flag; true means a retry may help.",
     )
-    reason: Literal["fetch_failed", "malformed_row", "no_numeric_value"] = Field(
+    value: float | None = Field(
+        default=None, description="unit_mismatch only: the level's number, in `unit`."
+    )
+    unit: str | None = None
+    reason: Literal["fetch_failed", "malformed_row", "no_numeric_value", "unit_mismatch"] = Field(
         description=(
             "fetch_failed: the value read failed upstream (see `temporary`). "
             "malformed_row: the listing row lacked its ids. "
-            "no_numeric_value: the level has no numeric value here (e.g. a "
-            "timeseries or virtual level)."
+            "no_numeric_value: the level has no finite number here (e.g. a "
+            "timeseries or virtual level). "
+            "unit_mismatch: its unit or the value's is missing, or they differ; not compared."
         ),
     )
 
 
-class ValueWithContextResponse(CompactDumpMixin, BaseModel):
+class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_value`."""
 
     _keep_null: ClassVar[frozenset[str]] = frozenset({"value", "timestamp"})
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     ts_id: str
     office_id: str
     location: str
@@ -621,7 +636,7 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
         description=(
             "Applicable levels that did not resolve, with a reason each. Always "
             "non-empty when level_lookup_status is 'partial' (status_class is then "
-            "'unknown'); may be empty for 'no_levels' or 'lookup_failed'."
+            "'unknown') or 'unresolved'; may be empty for 'no_levels' or 'lookup_failed'."
         ),
     )
     level_lookup_temporary: bool | None = Field(
@@ -645,6 +660,10 @@ class HistoryPoint(CompactDumpMixin, BaseModel):
     timestamp: str | None = None
     value: float | None = None
     quality: int | None = None
+    malformed: bool | None = Field(
+        default=None,
+        description="True when the upstream value was not a finite number (`value` is null).",
+    )
 
 
 class HistorySummary(CompactDumpMixin, BaseModel):
@@ -653,10 +672,10 @@ class HistorySummary(CompactDumpMixin, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     count: int = Field(
-        description="Observations with both a numeric value and a timestamp (others excluded).",
+        description="Points with a finite value (others excluded).",
     )
-    first: float = Field(description="Earliest observation by timestamp.")
-    last: float = Field(description="Latest observation by timestamp.")
+    first: float = Field(description="Earliest value by timestamp.")
+    last: float = Field(description="Latest value by timestamp.")
     min: float
     max: float
     mean: float
@@ -678,11 +697,11 @@ class HistoryBucket(CompactDumpMixin, BaseModel):
     max: float
     mean: float
     count: int = Field(
-        description="Observations in this bucket (numeric value + parseable timestamp).",
+        description="Points in this bucket with a finite value.",
     )
 
 
-class HistoryResponse(CompactDumpMixin, BaseModel):
+class HistoryResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_history`."""
 
     # Keep `summary` even when null so the key is always present in the response
@@ -691,7 +710,6 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
     _keep_null: ClassVar[frozenset[str]] = frozenset({"summary"})
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     ts_id: str
     office_id: str
     location: str
@@ -704,8 +722,8 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
         description=(
             "The applied rollup; the server never changes it. 'raw' (points in "
             "`values`, capped at 5,000 — see `truncated`) or 'hourly'/'daily' "
-            "(aggregates in `buckets`; use these for windows longer than about "
-            "two days)."
+            "(aggregates in `buckets`, at most 5,000; use these for windows longer "
+            "than about two days)."
         ),
     )
     summary: HistorySummary | None = Field(
@@ -738,13 +756,21 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
             "rollup buckets or truncation apply."
         ),
     )
+    malformed_count: int | None = Field(
+        default=None,
+        description=(
+            "Points in the window whose upstream value was not a finite number: null in "
+            "`values`, excluded from `summary` and `buckets`. Omitted when none."
+        ),
+    )
     truncated: bool = False
     truncation_hint: str | None = None
     next_begin: str | None = Field(
         default=None,
         description=(
             "When `truncated`, the RFC3339 `begin` for the next request to "
-            "continue with no gap/dup. Omitted otherwise."
+            "continue with no value lost or repeated: the first instant left out. Points sharing a "
+            "timestamp stay on one page. Omitted otherwise."
         ),
     )
     source: SourceMeta
@@ -771,12 +797,11 @@ class ProfileSensor(CompactDumpMixin, BaseModel):
     )
 
 
-class ProfileResponse(CompactDumpMixin, BaseModel):
+class ProfileResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_profile` — a depth string read in one call."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office_id: str
     name: str = Field(description="The parent 'string' location (e.g. GWLW_S1).")
     parameter: str
@@ -836,7 +861,7 @@ class PublishersCoverage(CompactDumpMixin, BaseModel):
     )
 
 
-class PublishersForParameterResponse(CompactDumpMixin, BaseModel):
+class PublishersForParameterResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_publishers_for_parameter`."""
 
     # `serialize_by_alias`: the one field below needs to round-trip under its
@@ -846,7 +871,6 @@ class PublishersForParameterResponse(CompactDumpMixin, BaseModel):
     # at every dump call site.
     model_config = ConfigDict(extra="forbid", serialize_by_alias=True)
 
-    ok: Literal[True] = True
     parameter: str
     publishers: list[PublisherCoverage]
     publisher_count: int
@@ -918,7 +942,7 @@ class OfficesGuidance(CompactDumpMixin, BaseModel):
     )
 
 
-class OfficesResponse(CompactDumpMixin, BaseModel):
+class OfficesResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     count: int
@@ -955,6 +979,7 @@ __all__ = [
     "SearchPlacesResponse",
     "SourceMeta",
     "StatusClass",
+    "SuccessResponse",
     "TsIdParts",
     "UnresolvedThreshold",
     "ValueWithContextResponse",

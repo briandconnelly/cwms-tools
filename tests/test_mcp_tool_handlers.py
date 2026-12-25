@@ -250,14 +250,12 @@ def test_browse_region_handler_returns_ghost_office_for_nwo(configured) -> None:
 
 
 def test_browse_region_handler_rejects_negative_limit(configured) -> None:
-    """A negative limit must return the in-band usage_error envelope, not crash:
-    core raises a plain ValueError that `_safe` (CwmsToolsError-only) won't catch,
-    so the handler validates it up front."""
+    """A negative limit must return the in-band error envelope, not crash."""
     server = build_server()
     result = _call(server, "cwms_browse_region", {"office": "SWT", "limit": -1})
     payload = _branch(result.structured_content)
     assert payload["ok"] is False
-    assert payload["error"]["code"] == "usage_error"
+    assert payload["error"]["code"] == "invalid_field"
     assert payload["error"]["details"]["field"] == "limit"
 
 
@@ -286,7 +284,7 @@ def test_search_places_handler_rejects_negative_limit(configured) -> None:
     result = _call(server, "cwms_search_places", {"query": "x", "office": "SWT", "limit": -1})
     payload = _branch(result.structured_content)
     assert payload["ok"] is False
-    assert payload["error"]["code"] == "usage_error"
+    assert payload["error"]["code"] == "invalid_field"
     assert payload["error"]["details"]["field"] == "limit"
 
 
@@ -393,7 +391,7 @@ def test_get_history_handler_rejects_bad_begin_iso(configured) -> None:
     err = payload["error"]
     assert err["code"] == "invalid_field"
     assert err["details"]["field"] == "begin_iso"
-    assert err["details"]["value"] == "not-a-date"
+    assert "value" not in err["details"]
     assert "RFC3339" in err["details"]["reason"]
     assert err["request_id"]
     assert "source" in err
@@ -402,20 +400,16 @@ def test_get_history_handler_rejects_bad_begin_iso(configured) -> None:
 def test_get_value_handler_rejects_unknown_unit(configured) -> None:
     """`unit` is `Literal["EN", "SI"]`. FastMCP/pydantic validates the
     argument before the tool body runs, so the schema itself rejects
-    invalid values (Codex review F5). FastMCP 4 surfaces pydantic's error
-    as its own `ValidationError`."""
-    from fastmcp.exceptions import ValidationError
-
+    invalid values (Codex review F5), reported in the envelope (#285)."""
     server = build_server()
-    with pytest.raises(ValidationError) as excinfo:
-        _call(
-            server,
-            "cwms_get_value",
-            {"office": "SWT", "name": "FOSS", "parameter": "Elev", "unit": "bogus"},
-        )
-    msg = str(excinfo.value)
-    assert "unit" in msg
-    assert "'EN'" in msg and "'SI'" in msg
+    result = _call(
+        server,
+        "cwms_get_value",
+        {"office": "SWT", "name": "FOSS", "parameter": "Elev", "unit": "bogus"},
+    )
+    err = _branch(result.structured_content)["error"]
+    assert err["details"]["field"] == "unit"
+    assert "'EN'" in err["details"]["reason"] and "'SI'" in err["details"]["reason"]
 
 
 def test_get_history_handler_rejects_bad_end_iso(configured) -> None:
@@ -437,7 +431,7 @@ def test_get_history_handler_rejects_bad_end_iso(configured) -> None:
     err = payload["error"]
     assert err["code"] == "invalid_field"
     assert err["details"]["field"] == "end_iso"
-    assert err["details"]["value"] == "still-not"
+    assert "value" not in err["details"]
 
 
 def test_get_history_handler_returns_values(configured) -> None:
@@ -624,7 +618,8 @@ def test_search_places_tool_exposes_cursor_in_schema():
 )
 def test_error_responses_carry_source_fingerprint(configured, tool, args) -> None:
     """M9 envelope rule applies to errors too: source.fingerprint on every response,
-    including the pre-_safe guard paths (bad RFC3339, partial bbox, negative limit)."""
+    including the pre-_safe guard paths (bad RFC3339, partial bbox) and the limit
+    check that `_safe` runs before queueing."""
     server = build_server()
     result = _call(server, tool, args)
     payload = _branch(result.structured_content)

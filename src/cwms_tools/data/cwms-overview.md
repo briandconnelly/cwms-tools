@@ -661,7 +661,8 @@ if you don't know about it.
 |---|---|
 | `cwms-python` is sync | Use `asyncio.to_thread()` from async code. The wrapper uses thread pools internally for multi-fetch (`max_workers=30`). |
 | Pandas is a required dependency | ~50MB install. Use `.json` accessor to avoid the conversion path. |
-| `get_level_as_timeseries` broken for seasonal levels | [Open issue #286, March 2026](https://github.com/HydrologicEngineeringCenter/cwms-python/issues/286). This is the keystone endpoint for value-with-context. Plan to either patch around it or hit CDA directly until upstream fixes. |
+| Level timeseries ignores `EN` | `/levels/{level_id}/timeseries` answers `unit=EN` with metric values labelled `EN`: observed 2026-12-24, MVS `Carlyle Lk.Elev.Inst.0.Seasonal Rule Curve` returned 135.0264 for both `EN` and `SI`, and 443.0 for `ft`. Always pass a real unit (`ft`, `m`, `ac-ft`), such as the observation's own. The endpoint also has no `effective-date` parameter; one is silently ignored. |
+| cwms-python issue #286 (seasonal levels) | [The report](https://github.com/HydrologicEngineeringCenter/cwms-python/issues/286) says `get_level_as_timeseries` returns wrong values for seasonal levels. Its thread traces this to different level data in different CDA databases, not the wrapper. Re-tested 2026-12-24: the reported level interpolates correctly, and the wrapper matched a direct request on 16 seasonal levels in NAP, SWL, SPK and MVS. |
 | Error suppression in some write paths | Issues #255, #277, #287 note silent failures on api-down / multithreaded store / store chunk errors. Read paths are mostly fine; verify on writes. |
 | `get_project` 406 on cwms-python ≤ 1.0.8 | Those versions request `application/json;version=2`, which CDA cannot produce for Project: `"Formatting error: No Format for this content-type and data-type (application/json;version=2, cwms.cda.data.dto.project.Project)"`. This hit every project probed (NWDM/FTPK, NWDM/GAPT, SWT/FOSS, NWDP/CHJ), not just FTPK. Fixed in 1.0.9, which requests `version=1`. |
 | `get_projects` (list) 406 on cwms-python ≤ 1.0.9 | Distinct from the single-project row above. The list call sent a header CDA rejects: `"Formatting error:Format header application/json;version=2 could not be parsed"`. Works from 1.0.10 (verified on 1.0.10 and 1.1.2, 2026-10-11). Observed per-office project counts on 2026-10-11: NWDM 109, NWDP 95, SPK 64, SWT 49, LRN 28, MVR 25, MVS 15. Results page via `next-page`; each entry carries project-owner, authorizing-law, cost, and description fields where set. |
@@ -676,6 +677,8 @@ if you don't know about it.
 | `/levels` pages at 100 rows | Probed 2026-12-13 (SWT, NWDM, NWDP, no auth). `GET /levels` returns at most `page-size` rows (default 100) under `levels`, plus `page`, `page-size`, `total` and, only when more remain, an opaque base64 `next-page` cursor to pass back as `page`. `SWT` mask `*` returned 100 of `total` 4014. Ordinary `<location>.<parameter>.*` masks were far under one page (FOSS.Elev.* 28, FOSS.* 43, FTPK.Elev.* 9, BON.Elev.* 6). An unparseable `page` value was accepted silently, so check `total` and repeated cursors rather than trusting a response. |
 | Catalog `like` limited to 512 bytes | `/catalog/TIMESERIES` answers a `like` pattern longer than 512 bytes (raw, before URL encoding) with `500 {"message":"Database Error"}`. Measured 2026-10-13 in SAM and SWT: 512 passes, 513 fails, with or without `include-extents`, whatever the number of alternatives. This matches Oracle's `REGEXP_LIKE` pattern limit. The 500 repeats on every retry, so split a long `^(a\|b\|...)\.` alternation into several requests. |
 | Match-everything regexes rejected | The catalog endpoint refuses `.`, `.*`, `.+`. Use a single common letter as a permissive probe. |
+| Catalog paging loses rows | Measured 2026-12-24 on CDA 2026.09.22-c. Following `next-page` on `/catalog/LOCATIONS` skips and repeats rows, and later pages ignore the office filter: NWDM at `page-size=5000` returned 34788 rows (12709 distinct, 213 from another office, 4 missing) where one page held 12500. `/catalog/TIMESERIES` skips rows too (MVS at 1500 per page: 4004 of 4077). Request a `page-size` large enough for one page (100000 was accepted) and distrust any result carrying `next-page`. `total` can exceed a complete single page by a few rows (NWDM 12501 vs 12500, SAW 1093 vs 1090), so it is not an exact completeness check. |
+| Window bounds lose fractions of a second | `/timeseries` truncates `begin` and `end` to whole seconds. Measured 2026-12-24 on 15-minute series in SWT, MVS and LRN: `begin=03:00:00.999` still returned the 03:00:00 row, and `begin=03:00:01` did not. Ask for whole seconds and filter to the exact window. |
 | Cursors are session-bound | If the catalog snapshot shifts mid-pagination, the cursor returns `NOT_FOUND`. Re-issue the query without the cursor. |
 | Forecast value location | `spec.timeSeriesIds` is a *list* of ts_ids holding the forecast values. The instance may also carry a binary `fileData` attachment. Either or both. |
 | Forecast `name` ambiguity | The `name` query param means *spec id* in some endpoints, *instance id* in others. Always include `office` + at least one disambiguator. |
@@ -706,7 +709,9 @@ Conceptual queries:
 3. **Find the publisher for X at this location.** Enumerate
    timeseries; pick the one matching parameter X with the most
    trusted publisher (`Best-*` over `Raw-*`, `*-REV` over `*-RAW`).
-4. **Fetch the latest value.** Read the most recent point.
+4. **Fetch the latest value.** Read the most recent point. A series can
+   hold computed or forecast values (§4.5); neither the parameter nor the
+   publisher rank proves it is observed.
 5. *(Ideally)* Pull associated location levels and add context.
 
 Naïve round-trips: 4–5. With a well-designed tool: 1.
@@ -737,9 +742,9 @@ virtual levels don't need client-side branching:
 5. Compare current observation to each threshold; classify status
    (e.g. "above top of conservation pool", "below action stage").
 
-*Caveat:* see §8 — the wrapper's `get_level_as_timeseries` has a
-known bug for seasonal levels. Hit CDA directly for that endpoint
-until fixed.
+*Caveat:* pass a real unit such as `ft`, not `EN`, to that endpoint
+(see §8), and compare only when the observation and the level both report
+the same unit. A threshold that cannot be compared leaves the status unknown.
 
 ### 9.4 "What's the forecast?"
 
@@ -802,8 +807,8 @@ back the most.
 Don't reinvent HTTP, retry, content negotiation, or DTO
 deserialization. cwms-python handles all that. The Python wrapper is
 sync; wrap calls in `asyncio.to_thread()` for async tool runtimes.
-For the handful of endpoints with known wrapper bugs (level-as-
-timeseries seasonal, currently), fall back to direct httpx calls.
+Where a wrapper reader gets in the way (its catalog readers always
+follow page cursors, see §8), call `cwms.api.get` directly.
 
 ### 10.2 Catalog enrichment is the highest-leverage addition
 
@@ -823,15 +828,17 @@ immediately knows which carry data."
 
 The single most useful tool shape is "current value + applicable
 thresholds + classification." The `/levels/{id}/timeseries` endpoint
-already does the heavy lifting of normalizing level varieties; what's
-missing is a tool that:
+can normalize every level variety. `cwms_get_value` with `with_status`:
 
 1. Lists location levels matching the parameter at the location, following
    every page (an incomplete listing must fail the lookup, not classify)
-2. Converts each to a timeseries over the request window
-3. Fetches the observation timeseries over the same window
-4. Returns a joined response with observation, threshold bands, and a
-   classification label
+2. Reads each level once in the value's own unit: constants from
+   `/levels/{id}`, seasonal ones from `/levels/{id}/timeseries` at the value's
+   timestamp. Timeseries-backed and virtual levels are left unresolved, and
+   no level is read when the value has no unit
+3. Checks that both sides report the same unit, and leaves a threshold
+   unresolved when they do not
+4. Returns the value, the thresholds, and a classification label
 
 ### 10.4 Publisher-aware search
 

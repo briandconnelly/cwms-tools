@@ -14,14 +14,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from typer.testing import CliRunner
 
 from cwms_tools.cli.app import app
-from cwms_tools.core import catalog, places, session, values
+from cwms_tools.core import catalog, levels, places, session, values
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.offices import REGION_HINTS
 from cwms_tools.core.publishers import parse_ts_id
@@ -210,3 +210,35 @@ def test_ts_catalog_like_limit_boundary_live() -> None:
         # the upstream body. 502/503/504 are retried by cwms-python and would
         # read differently.
         assert "returned 500" in str(exc_info.value)
+
+
+def test_largest_locations_catalog_is_one_page_live() -> None:
+    """NWDM, the largest catalog seen, arrives whole and only holds NWDM rows.
+
+    With CDA's page cursors in play, later pages leaked NWDP rows in and dropped
+    NWDM ones (measured 2026-12-24).
+    """
+    payload = catalog.get_locations_catalog("NWDM", use_cache=False)
+    names = [row["name"] for row in payload["entries"]]
+    assert len(names) > 5000  # past cwms-python's default page size
+    assert len(names) == len(set(names))
+    assert {row["office"] for row in payload["entries"]} == {"NWDM"}
+
+
+def test_seasonal_level_honours_an_explicit_unit_live() -> None:
+    """Blue Marsh's seasonal conservation pool reads the same in feet and metres.
+
+    CDA answers `unit=EN` on this endpoint with metric values labelled EN
+    (observed 2026-12-24), which is why `fetch_level_value` has no default unit.
+    """
+    at = datetime.now(tz=UTC)
+
+    def read(unit: str) -> float:
+        out = levels.fetch_level_value(
+            "BlueMarsh.Elev.Inst.0.Top of Conservation", office="NAP", effective_date=at, unit=unit
+        )
+        assert out["variety"] == "seasonal"
+        assert out["unit"] == unit
+        return out["value"]
+
+    assert read("m") == pytest.approx(read("ft") * 0.3048, rel=1e-6)

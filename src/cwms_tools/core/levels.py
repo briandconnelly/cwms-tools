@@ -1,15 +1,13 @@
 """Location-level resolution + threshold classification.
 
 Wraps `cwms.levels.location_levels` for listing and reading level
-configurations. Includes the seasonal-level workaround
-(`_workarounds.py::seasonal_level_as_ts`) for cwms-python issue #286:
-when a level's variety is seasonal we bypass `get_level_as_timeseries`
-and hit `/levels/{id}/timeseries` directly via `cwms.api.get`.
+configurations. A constant level's value is read from its configuration; a
+seasonal one comes from `get_level_as_timeseries`, where CDA interpolates the
+annual curve.
 
-The workaround needs `(level_id, office, effective_date)` to identify the
-right level revision, so we first list candidate levels and pick the row
-with the latest `levelDate` ≤ the query window's start, expirationDate
-either null or > window start.
+A location can hold several revisions of a level, so we first list candidate
+levels and pick the row with the latest `levelDate` ≤ the query window's start,
+expirationDate either null or > window start.
 """
 
 from __future__ import annotations
@@ -19,13 +17,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-import cwms.api as cwms_api
 import cwms.levels.location_levels as ll_api
 
 from cwms_tools.core import deadline
 from cwms_tools.core.cache import build_cache_key, get_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.core.numeric import finite_float
 from cwms_tools.core.session import current_config
+from cwms_tools.core.units import physical_unit
 from cwms_tools.core.upstream import (
     empty_collection_error,
     require_collection,
@@ -33,9 +32,8 @@ from cwms_tools.core.upstream import (
     upstream_call,
 )
 
-# Substring fingerprint of the seasonal-bug detection. We treat any level
-# whose configuration carries seasonalValues / intervalMonths / intervalMinutes
-# as seasonal and route around `get_level_as_timeseries`.
+# Keys that mark a level configuration as seasonal: its value must be read as a
+# timeseries, not from the configuration.
 _SEASONAL_KEYS = ("seasonal-values", "seasonalValues", "interval-months", "intervalMonths")
 
 #: Most `/levels` pages one listing may follow (#226). CDA's default page is 100 rows,
@@ -242,26 +240,28 @@ def fetch_level_value(
     *,
     office: str,
     effective_date: datetime,
-    unit: str = "EN",
+    unit: str,
     at: datetime | None = None,
 ) -> dict[str, Any]:
     """Read a single level value.
 
     `effective_date` selects the level revision (the `effective-date` query
     param). `at` is the instant the threshold is evaluated (the observation
-    timestamp); it defaults to `effective_date`. Only the seasonal bypass
-    uses `at`, as its query window.
+    timestamp); it defaults to `effective_date`. Only a seasonal read uses
+    `at`, as its query window.
 
-    For constant levels this returns the scalar directly. For seasonal levels
-    we bypass `get_level_as_timeseries` (cwms-python issue #286 — see
-    cwms-overview.md §8) and hit `/levels/{id}/timeseries` directly via
-    `cwms.api.get`. The response carries `source_workaround: "issue-286"`
-    when the bypass is taken. Every return carries `evaluated_at`.
+    `unit` should be a real unit such as `ft`. A seasonal level refuses `EN` and
+    `SI` with `upstream_error`: the endpoint behind it answers `EN` with metric
+    values labelled EN.
+
+    Constant levels return the configured scalar. Every return carries
+    `evaluated_at`. `unit` in the result is the one the payload reported, or None: it is
+    never assumed from the request (#277). `value` is None when it is not a finite number.
     """
     at = at or effective_date
     with upstream_call(f"/levels/{level_id}", operation=f"level lookup for {office}/{level_id}"):
         data = ll_api.get_location_level(
-            level_id=level_id,
+            level_id=quote(level_id, safe=""),  # cwms-python does not encode it
             office_id=office,
             effective_date=effective_date,
             unit=unit,
@@ -282,13 +282,13 @@ def fetch_level_value(
             "effective_date": effective_date.isoformat(),
             "variety": "constant",
             "value": constant,
-            "unit": payload.get("level-units-id") or payload.get("levelUnitsId") or unit,
+            "unit": _reported_unit(payload),
             "source_workaround": None,
             "evaluated_at": at.isoformat(),
         }
 
     if _is_seasonal(payload):
-        return _seasonal_workaround(
+        return _seasonal_value(
             level_id=level_id,
             office=office,
             effective_date=effective_date,
@@ -305,7 +305,7 @@ def fetch_level_value(
         "effective_date": effective_date.isoformat(),
         "variety": "other",
         "value": None,
-        "unit": payload.get("level-units-id") or unit,
+        "unit": _reported_unit(payload),
         "source_workaround": None,
         "raw": payload,
         "evaluated_at": at.isoformat(),
@@ -380,13 +380,17 @@ def classify(
     unrecognized level lies above it (a floor cannot vouch for what is above
     it); `nominal` when thresholds exist and none is crossed. Annotated
     thresholds are sorted by value descending, then name, for determinism.
+
+    Bare numbers are compared: the caller must already have checked that every threshold
+    is in the observation's unit (`values._resolve_raw`, #277). A non-finite observation
+    is `unknown` and a non-finite threshold is skipped (#280).
     """
-    if observation is None:
+    if finite_float(observation) is None or observation is None:
         return "unknown", thresholds
     annotated: list[dict[str, Any]] = []
     for t in thresholds:
-        value = t.get("value")
-        if not isinstance(value, (int, float)):
+        value = finite_float(t.get("value"))
+        if value is None:
             continue
         relation = "above" if observation > value else "below" if observation < value else "at"
         annotated.append(
@@ -484,17 +488,21 @@ def _coerce_dt(raw: Any) -> datetime | None:
 
 def _constant_value_from(payload: dict[str, Any]) -> float | None:
     for key in ("constant-value", "constantValue", "level-value", "levelValue"):
-        v = payload.get(key)
-        if isinstance(v, (int, float)):
-            return float(v)
+        value = finite_float(payload.get(key))
+        if value is not None:
+            return value
     return None
+
+
+def _reported_unit(payload: dict[str, Any]) -> str | None:
+    return physical_unit(payload.get("level-units-id") or payload.get("levelUnitsId"))
 
 
 def _is_seasonal(payload: dict[str, Any]) -> bool:
     return any(payload.get(k) for k in _SEASONAL_KEYS)
 
 
-def _seasonal_workaround(
+def _seasonal_value(
     *,
     level_id: str,
     office: str,
@@ -503,58 +511,47 @@ def _seasonal_workaround(
     level_payload: dict[str, Any],
     at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Direct-CDA hit on `/levels/{id}/timeseries` to work around issue #286.
+    """A seasonal level's value at `at` (default `effective_date`).
 
-    The wrapper's `get_level_as_timeseries` returns wrong values for seasonal
-    levels (cwms-python issue #286 — see cwms-overview.md §8). The fix is to
-    bypass it and hit the underlying endpoint with the resolved
-    `effective-date` (which level revision to use, from `effective_date`) and
-    a 1-hour query window starting at `at` (when the threshold is evaluated;
-    defaults to `effective_date`).
+    Reads the one-hour window starting at `at`. CDA picks the revision in force
+    itself: the endpoint has no `effective-date` parameter, so `effective_date`
+    is only reported back.
     """
-
     at = at or effective_date
-    window_end = at + timedelta(hours=1)
-    quoted = quote(level_id, safe="")
-    params = {
-        "office": office,
-        "effective-date": effective_date.isoformat(),
-        "begin": at.isoformat(),
-        "end": window_end.isoformat(),
-        "interval": "1Hour",
-        "unit": unit,
-    }
     endpoint = f"/levels/{level_id}/timeseries"
-    try:
-        with upstream_call(
-            endpoint, operation=f"seasonal-level workaround for {office}/{level_id}"
-        ):
-            # No leading slash: BaseUrlSession concatenates `api_root` (which already
-            # includes `cwms-data/`) with this relative path. A leading slash would
-            # bypass the api_root prefix.
-            raw = cwms_api.get(f"levels/{quoted}/timeseries", params)
-        payload = require_collection(
-            raw,
-            keys=("values",),
-            endpoint=endpoint,
-            operation="seasonal-level workaround",
-            field="level_id",
-            value=level_id,
+    operation = f"seasonal level value for {office}/{level_id}"
+    if unit.upper() in {"EN", "SI"}:
+        # `values._resolve_raw` never gets here without a unit; this guards direct callers.
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            f"No {operation}: it needs a unit such as 'ft', but only the unit system "
+            f"{unit!r} is known.",
         )
-    except CwmsToolsError as err:
-        # Classified like any upstream failure; tag the bypass so the caller
-        # can see the request went through the issue-286 workaround.
-        err.envelope.source.workaround = "issue-286"
-        raise
-    point = _first_value_from(payload)
+    with upstream_call(endpoint, operation=operation):
+        data = ll_api.get_level_as_timeseries(
+            location_level_id=quote(level_id, safe=""),  # cwms-python does not encode it
+            office_id=office,
+            unit=unit,
+            begin=at,
+            end=at + timedelta(hours=1),
+            interval="1Hour",
+        )
+    payload = require_collection(
+        data.json,
+        keys=("values",),
+        endpoint=endpoint,
+        operation=operation,
+        field="level_id",
+        value=level_id,
+    )
     return {
         "level_id": level_id,
         "office_id": office,
         "effective_date": effective_date.isoformat(),
         "variety": "seasonal",
-        "value": point,
-        "unit": payload.get("units") or payload.get("unit") or unit,
-        "source_workaround": "issue-286",
+        "value": _first_value_from(payload),
+        "unit": physical_unit(payload.get("units") or payload.get("unit")),
+        "source_workaround": None,
         "level_config": level_payload,
         "evaluated_at": at.isoformat(),
     }
@@ -565,11 +562,7 @@ def _first_value_from(payload: dict[str, Any]) -> float | None:
     if isinstance(values, list) and values:
         row = values[0]
         if isinstance(row, list) and len(row) >= 2:
-            v = row[1]
-            try:
-                return float(v) if v is not None else None
-            except (TypeError, ValueError):
-                return None
+            return finite_float(row[1])
     return None
 
 

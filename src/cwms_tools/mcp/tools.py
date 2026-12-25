@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
+from pydantic import Field
 
 from cwms_tools.core import (
     concurrency,
@@ -62,6 +63,8 @@ from cwms_tools.mcp.contract import canonical_fingerprint
 from cwms_tools.mcp.output_schema import iserror_output_schema
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from fastmcp import FastMCP
 
 #: Shared param prose (#67): defined once so every tool's copy stays in sync
@@ -167,6 +170,18 @@ def _error_tool_result(ref: ErrorRef) -> ToolResult:
     )
 
 
+def error_result(err: CwmsToolsError) -> ToolResult:
+    """The tool result for an argument error raised outside a tool handler.
+
+    `details.field` is already the name the caller sent, so it skips the
+    producer-name translation: a rejected `office_id` must not be reported as `office`.
+    """
+    ref = error_ref(err)
+    if ref.error.details is not None and err.envelope.details is not None:
+        ref.error.details.field = err.envelope.details.field
+    return _error_tool_result(ref)
+
+
 def iserror_aware(fn):
     """Decorate a tool handler so a returned `ErrorRef` becomes a protocol error.
 
@@ -194,6 +209,13 @@ def iserror_aware(fn):
     # `functools.wraps`-preserved signatures can't otherwise detect from outside).
     setattr(wrapper, "__iserror_aware__", True)  # noqa: B010
     return wrapper
+
+
+#: Published, not enforced by pydantic: `places.validate_limit` answers out-of-range
+#: values with the structured `invalid_field` envelope instead of a protocol error.
+_LIMIT_BOUNDS: dict[str, Any] = {"minimum": 1, "maximum": places.MAX_PAGE_LIMIT}
+#: Same, for `timeutil.validate_window_hours`.
+_WINDOW_BOUNDS: dict[str, Any] = {"minimum": 1, "maximum": timeutil.MAX_WINDOW_HOURS}
 
 
 def register_place_tools(mcp: FastMCP) -> None:
@@ -238,9 +260,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         ] = None,
         limit: Annotated[
             int,
-            "Result cap (default 50; 0 = no cap). When hit, sets `total_count`/"
-            "`has_more`/`next_cursor` for the next page (fully pageable — "
-            "`truncated` stays false).",
+            Field(
+                description="Page size, 1 to 200. When rows remain, sets `has_more`/"
+                "`next_cursor` for the next page (`truncated` stays false).",
+                json_schema_extra=_LIMIT_BOUNDS,
+            ),
         ] = places.DEFAULT_SEARCH_LIMIT,
         cursor: Annotated[str | None, _CURSOR_HINT] = None,
         detail: Detail = Detail.SUMMARY,
@@ -253,17 +277,15 @@ def register_place_tools(mcp: FastMCP) -> None:
 
         Data-bearing records sort first; ghosts carry `data_at` hints.
         """
-        if limit < 0:
-            return error_ref(_negative_limit_error(limit))
-        effective_limit = None if limit == 0 else limit
         raw = await _safe(
             places.search_places,
             query,
             office=office,
             state=state,
             parameter=parameter,
-            limit=effective_limit,
+            limit=limit,
             cursor=cursor,
+            _precheck=lambda: places.validate_limit(limit, cursor),
             _repair_call=(
                 "cwms_search_places",
                 {
@@ -398,9 +420,11 @@ def register_place_tools(mcp: FastMCP) -> None:
         ] = None,
         limit: Annotated[
             int,
-            "Result cap (default 50; 0 = no cap). Data-bearing rows sort ahead "
-            "of ghosts. When hit, sets `has_more`/`next_cursor` (fully "
-            "pageable — `truncated` stays false).",
+            Field(
+                description="Page size, 1 to 200. Data-bearing rows sort ahead of ghosts. When "
+                "rows remain, sets `has_more`/`next_cursor` (`truncated` stays false).",
+                json_schema_extra=_LIMIT_BOUNDS,
+            ),
         ] = places.DEFAULT_BROWSE_LIMIT,
         cursor: Annotated[str | None, _CURSOR_HINT] = None,
         detail: Detail = Detail.SUMMARY,
@@ -431,17 +455,15 @@ def register_place_tools(mcp: FastMCP) -> None:
             )
         if south is not None and west is not None and north is not None and east is not None:
             bbox = BBox(south=south, west=west, north=north, east=east)
-        if limit < 0:
-            return error_ref(_negative_limit_error(limit))
-        effective_limit = None if limit == 0 else limit
         raw = await _safe(
             places.browse_region,
             office=office,
             bbox=bbox,
             state=state,
             kind=kind,
-            limit=effective_limit,
+            limit=limit,
             cursor=cursor,
+            _precheck=lambda: places.validate_limit(limit, cursor),
             _repair_call=(
                 "cwms_browse_region",
                 {
@@ -484,25 +506,30 @@ def register_value_tools(mcp: FastMCP) -> None:
         parameter: Annotated[str, _PARAMETER_HINT],
         window_hours: Annotated[
             int,
-            "How far back to search for the most recent value, in hours (1 to 8784).",
+            Field(
+                description="How far back to search for the most recent value, in hours "
+                "(1 to 8784).",
+                json_schema_extra=_WINDOW_BOUNDS,
+            ),
         ] = 24,
         unit: Annotated[Literal["EN", "SI"], _UNIT_HINT] = "EN",
         with_status: Annotated[
             bool,
             "Classify vs Location Levels (~1.5 s on SWT/FOSS; big offices often "
             "hit the 8 s cap: value kept, level_lookup_status 'timed_out'). "
-            "level_lookup_status is skipped|computed|partial|timed_out|no_levels|"
+            "level_lookup_status is skipped|computed|partial|unresolved|timed_out|no_levels|"
             "lookup_failed; 'partial' = some levels unresolved (status_class "
             "'unknown', see thresholds_unresolved); 'lookup_failed' includes a levels "
             "listing that could not be read completely (all pages).",
         ] = False,
         detail: Detail = Detail.SUMMARY,
     ) -> ValueWithContextResponse | ErrorRef:
-        """Latest observation for a parameter at a place.
+        """Latest value for a parameter at a place.
 
         Value-only and fast by default; `with_status=true` adds a
         threshold lookup (value kept on timeout) and carries `status_class`/
-        `thresholds_active`. Auto-selects the canonical timeseries id.
+        `thresholds_active`. Auto-selects the timeseries by publisher rank; observed,
+        computed or forecast origin is not verified (check `ts_id`, `publisher`).
         """
         try:
             window = timeutil.window_from_hours(window_hours)
@@ -565,34 +592,30 @@ def register_value_tools(mcp: FastMCP) -> None:
         unit: Annotated[Literal["EN", "SI"], _UNIT_HINT] = "EN",
         rollup: Annotated[
             Rollup,
-            "Downsample. 'raw' (default) returns every point and is capped at "
-            "5,000 (30 days of 15-minute data is ~2,900 points, ~220 KB); for "
-            "windows longer than about two days use 'hourly' or 'daily' — "
-            "per-bucket min/max/mean/count in `buckets`, "
-            "exempt from the raw "
-            "cap (the upstream fetch cap can still apply; see `truncated`). "
-            "`summary` is always present (null only when the window has no numeric "
-            "observations).",
+            "Downsample. 'raw' (default) returns points, at most 5,000 per response; for "
+            "windows longer than about two days use 'hourly' or 'daily': per-bucket "
+            "min/max/mean/count in `buckets`, at most 5,000 buckets. `summary` is always "
+            "present (null only when the window has no numeric values).",
         ] = Rollup.RAW,
         detail: Detail = Detail.SUMMARY,
     ) -> HistoryResponse | ErrorRef:
-        """Read observations across a bounded time window.
+        """Read a series across a bounded time window.
 
         For a value series over time; for latest value + status, use
-        `cwms_get_value` instead (cheaper).
+        `cwms_get_value` instead (cheaper). Auto-selects the timeseries by
+        publisher rank; observed, computed or forecast origin is not verified
+        (check `ts_id`, `publisher`).
 
         Read `summary` for "how has X changed". For windows longer than about
-        two days use `rollup='hourly'` or `'daily'`: `'raw'` returns every point
-        up to a 5,000-point cap (30 days of 15-minute data is ~2,900 points,
-        ~220 KB), while the rollups return per-bucket aggregates in `buckets`
-        that are exempt from that cap; buckets align to begin_iso's UTC offset
-        (`bucket_offset`), fixed across DST (-08:00 = PST days). `summary` is
-        always present (null only when the window has no numeric
-        observations). If `truncated`, check `truncation_hint`: a local
-        raw-point cap still covers the full window (rollup gives a complete
-        summary), but an upstream fetch cap means `summary`/
-        `buckets` cover only the fetched prefix — continue via `next_begin`
-        until `truncated` is false.
+        two days use `rollup='hourly'` or `'daily'`: `'raw'` returns at most
+        5,000 points (30 days of 15-minute data is ~2,900 points, ~220 KB),
+        while the rollups return aggregates in `buckets`, aligned to
+        begin_iso's UTC offset (`bucket_offset`), fixed across DST (-08:00 =
+        PST days). A window over 400,000 points, or needing over 5,000
+        buckets, is a `usage_error`: split it (or go hourly to daily).
+        `truncated` means only the raw cap trimmed `values`: `summary` still
+        covers the full window. Continue via
+        `next_begin`, or use a rollup.
         """
         try:
             begin = values.parse_rfc3339(begin_iso, field="begin_iso")
@@ -652,7 +675,11 @@ def register_value_tools(mcp: FastMCP) -> None:
         ],
         window_hours: Annotated[
             int,
-            "How far back to search for each sensor's most recent value, in hours (1 to 8784).",
+            Field(
+                description="How far back to search for each sensor's most recent value, "
+                "in hours (1 to 8784).",
+                json_schema_extra=_WINDOW_BOUNDS,
+            ),
         ] = 24,
         unit: Annotated[Literal["EN", "SI"], "Unit system: 'EN' (ft, °F) or 'SI' (m, °C)."] = "EN",
         detail: Detail = Detail.SUMMARY,
@@ -662,7 +689,8 @@ def register_value_tools(mcp: FastMCP) -> None:
         For a vertical profile (e.g. water-temperature stratification);
         replaces one `cwms_get_value` call per depth. A dead sensor
         degrades to `value: null` + `error` rather than failing the whole
-        profile; when none match, `note` explains recovery.
+        profile; when none match, `note` explains recovery. Observed, computed
+        or forecast origin is not verified (check each `publisher`).
         """
         try:
             window = timeutil.window_from_hours(window_hours)
@@ -750,23 +778,12 @@ def register_publisher_tools(mcp: FastMCP) -> None:
 # `shaping.shape_*_detail(...)` directly.
 
 
-def _negative_limit_error(limit: int) -> CwmsToolsError:
-    """Usage error for a negative `limit`. Validated in the handler because the
-    core raises a plain `ValueError` that `_safe` (CwmsToolsError-only) won't catch."""
-    return CwmsToolsError.of(
-        ErrorCode.USAGE_ERROR,
-        "limit must be a non-negative integer (0 means no cap).",
-        field="limit",
-        value=limit,
-        reason="Pass limit=0 for no cap, or any non-negative integer.",
-    )
-
-
 async def _safe(
     fn,
     *args,
     _repair_call: tuple[str, dict[str, Any]] | None = None,
     _field_names: dict[str, str] | None = None,
+    _precheck: Callable[[], None] | None = None,
     **kwargs,
 ) -> dict[str, Any] | ErrorRef:
     """Run a sync core function on the bounded executor; surface known errors structured.
@@ -788,8 +805,13 @@ async def _safe(
     this tool's real argument name), applied before the generic
     `surface_field_name` translation (e.g. `office_id` -> `offices` for the
     tool whose argument is `offices`).
+
+    `_precheck` is argument validation to run before queueing, so a busy
+    executor cannot time out a call that was never valid.
     """
     try:
+        if _precheck is not None:
+            _precheck()
         with deadline.scope():
             return await concurrency.run_sync(fn, *args, **kwargs)
     except CwmsToolsError as err:
@@ -818,6 +840,7 @@ async def _safe(
 
 __all__ = [
     "error_ref",
+    "error_result",
     "iserror_aware",
     "register_place_tools",
     "register_publisher_tools",

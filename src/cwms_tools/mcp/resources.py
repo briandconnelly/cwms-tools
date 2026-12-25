@@ -11,7 +11,7 @@ from typing import Any
 
 from cwms_tools import ISSUES_URL
 from cwms_tools import __version__ as PKG_VERSION
-from cwms_tools.core import fingerprint, offices, overview
+from cwms_tools.core import deadline, fingerprint, offices, overview
 from cwms_tools.core._workarounds import active_workarounds
 from cwms_tools.core.errors import ErrorCode
 from cwms_tools.core.session import current_config
@@ -116,16 +116,18 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     ],
     # Per-office failures are absorbed into coverage.offices_error_skipped rather
     # than failing the call, so this tool returns a result (with coverage) instead
-    # of an error.code in normal operation. The exception: an explicit `offices`
+    # of an error.code in normal operation. The exceptions: the per-call deadline
+    # passing in the executor queue (`upstream_error`, #286), and an explicit `offices`
     # list in which every code fails validation raises — `ghost_office` (with a
     # rollup repair) if any code is an NW district stub (#183), else
     # `invalid_field` (#163).
-    "cwms_publishers_for_parameter": ["ghost_office", "invalid_field"],
-    "cwms_get_overview_section": ["not_found", "usage_error"],
+    "cwms_publishers_for_parameter": ["ghost_office", "invalid_field", "upstream_error"],
+    "cwms_get_overview_section": ["invalid_field", "not_found", "usage_error"],
     # offices_payload() degrades upstream fetch / cache failures to the documented
-    # fallback slice with partial: true; the only error path is the per-call
+    # fallback slice with partial: true; the only producer error path is the per-call
     # deadline (executor queue past its budget, #220), reported as upstream_error.
-    "cwms_list_offices": ["upstream_error"],
+    # `invalid_field` is any argument passed to this argument-less tool (#285).
+    "cwms_list_offices": ["invalid_field", "upstream_error"],
 }
 
 # Every tool uses the same internal-error boundary.
@@ -134,7 +136,7 @@ for _codes in TOOL_ERROR_CODES.values():
 
 #: Per-tool latency class (local | cached | network | slow). `slow` flags paths
 #: that routinely exceed ~1s: the levels-classified value path and the
-#: potentially 300k-point history pull. `cwms_get_value` is `network` for the
+#: potentially 400k-point history pull. `cwms_get_value` is `network` for the
 #: default fast path; its `--with-status` path (big offices often hit the
 #: 8 s cap) is documented in the tool description and `level_lookup_status`.
 TOOL_LATENCY: dict[str, str] = {
@@ -189,8 +191,8 @@ ISSUE_REPORTING = (
     "A defect in cwms-tools itself is a malformed envelope, a repair hint that "
     "cannot be followed, a response that contradicts its outputSchema, or a "
     "tool handler that raises an unexpected exception instead of returning "
-    "the {ok: false} envelope. Not a defect: a malformed argument rejected by "
-    "the protocol/schema layer before the handler runs (see error_handling), "
+    "the {ok: false} envelope. Not a defect: an argument rejected as "
+    "invalid_field (see error_handling), "
     "a ghost record or NW district stub (expected CDA shape, answered by the "
     "repair hint), a CDA outage or 5xx correctly reported as upstream_error, a "
     "rate_limited reply, or a cwms-python bug already listed in "
@@ -210,7 +212,8 @@ def capability_contract_payload() -> dict[str, Any]:
     purpose: `fingerprint`/`fingerprint_scope` (the hash we're computing),
     `prerequisites.api_root`/`user_agent` and the `fastmcp` diagnostics block
     (runtime-resolved, not source-controlled prose), and `active_workarounds`
-    (environment-detected, not agent-selection guidance). A prose rewrite to
+    (environment-detected, not agent-selection guidance). `compute()` hashes
+    `api_root`, `user_agent` and the workarounds separately. A prose rewrite to
     anything below — e.g. `does_not` or `error_handling` — changes what an
     agent decides to do next, so it must move the fingerprint.
     """
@@ -226,7 +229,8 @@ def capability_contract_payload() -> dict[str, Any]:
         ),
         "does_not": [
             "Write, store, or delete any CWMS data.",
-            "Retrieve forecasts.",
+            "Read the CDA forecast endpoints (specs, instances).",
+            "Verify that a selected timeseries is observed data (see data_provenance).",
             "Serve USGS, NOAA, or any non-CWMS data sources.",
             "Decode DSS or XML forecast file attachments.",
             "Pre-warm caches or scan the catalog in the background.",
@@ -260,8 +264,68 @@ def capability_contract_payload() -> dict[str, Any]:
                 "cwms_get_value | cwms_get_history",
             ],
             "one_shot": "cwms_get_value",
-            "not_available": "Forecasts (see does_not).",
+            "not_available": "Forecast endpoints and attachments (see does_not, data_provenance).",
         },
+        "data_provenance": (
+            "cwms_get_value, cwms_get_history and cwms_get_profile read an ordinary "
+            "timeseries chosen by parameter and publisher rank. CWMS can store "
+            "computed or forecast values in such a series, and its provenance is not "
+            "verified here: check the returned ts_id (its type and version segments) "
+            "and publisher before calling a value observed. On cwms_get_profile, "
+            "ts_id needs detail=full."
+        ),
+        "protocol": {
+            "verified_revisions": ["2026-07-28", "2025-11-25"],
+            "transports": ["stdio", "streamable-http"],
+            "negotiation": (
+                "Per connection, on either transport: 2026-07-28 is sessionless "
+                "(server/discover), 2025-11-25 uses the initialize handshake. Older "
+                "handshake revisions are not tested."
+            ),
+        },
+        "fingerprint_covers": (
+            "More than schemas, despite the `fingerprint_scope` name. Included: tool and "
+            "resource definitions with their descriptions, error codes, the server "
+            "instructions, the static guidance in this resource and in cwms://offices, the "
+            "bundled overview document, the CLI contract, the cwms-tools and cwms-python "
+            "versions, the FastMCP version this release was verified against, active "
+            "workarounds, and deployment settings (API root, User-Agent, connection pool "
+            "size, whether an operator email is set). Not included: CWMS data, cache "
+            "contents, timeout overrides, and the installed FastMCP version. Two "
+            "deployments of one release can therefore differ."
+        ),
+        "read_only_hint": (
+            "readOnlyHint is true on every tool: none changes CWMS data. Tools that read "
+            "CWMS may still create or update this server's own on-disk cache of catalogs, "
+            "place metadata, offices and levels. Timeseries values are not cached."
+        ),
+        "call_deadline": {
+            "default_seconds": deadline.DEFAULT_DEADLINE_S,
+            "env": "CWMS_TOOLS_DEADLINE",
+            "applies_to": (
+                "Each call to a tool that reads CWMS, and each cwms://offices read: queueing, "
+                "requests and retries together. Not cwms_get_overview_section, which is "
+                "local. The operator may have changed the default."
+            ),
+            "on_expiry": (
+                "Usually `upstream_error` with `temporary: true` and a `retry_after_ms`. "
+                "Tools that report partial results may return those instead."
+            ),
+        },
+        "pagination": (
+            "cwms_search_places and cwms_browse_region return `next_cursor` while "
+            "`has_more` is true. A cursor has no fixed expiry and stores no rows: each call "
+            "rebuilds the result, from cached catalogs when they are fresh. Repeat the "
+            "original arguments with `cursor` added (`limit` and `detail` may change); a "
+            "search cursor keeps the offices page one searched. The call returns "
+            "`invalid_cursor` if the query or filters differ, if the rebuilt result has "
+            "different places or a different order (in a search over many offices, one "
+            "failing or recovering between pages can cause this), or if such a search needs "
+            "more uncached catalogs than one call may read. Restart without `cursor`. If the "
+            "result cannot be rebuilt, the call returns that failure instead, such as "
+            "`upstream_error`. Changes that keep the same places in the same order are not "
+            "detected."
+        ),
         # Latency class is agent-selection guidance same as description/error
         # codes: a tool moving from cached/local to network/slow changes
         # whether an agent should call it eagerly, so it must move the
@@ -272,15 +336,17 @@ def capability_contract_payload() -> dict[str, Any]:
         "error_codes_reserved": list(RESERVED_ERROR_CODES),
         "error_handling": {
             "tools": (
-                "Semantic tool failures (not-found, ghost-office, the usage/field "
-                "validation this server performs, upstream errors) return the in-band "
+                "Tool failures (invalid arguments, not-found, ghost-office, usage "
+                "errors, upstream errors) return the in-band "
                 "envelope {ok: false, error: {...}} in structuredContent AND set "
-                "protocol isError:true. Discriminate on the `ok` field — that is the "
+                "protocol isError:true. Discriminate on the `ok` field, which every tool "
+                "result carries — that is the "
                 "stable, branchable contract across MCP clients; isError is an additive "
-                "signal layered on top, not the discriminator. Malformed-argument "
-                "errors rejected by the protocol/schema layer BEFORE a handler runs "
-                "(wrong type, missing required arg, out-of-enum value) surface as plain "
-                "protocol errors without this envelope. The error object's full field "
+                "signal layered on top, not the discriminator. A missing, unknown, "
+                "wrong-type or out-of-enum argument is `invalid_field`: `message` names "
+                "every rejected argument, `details` describes the first. Only a call "
+                "to an unknown tool, or a malformed request, is a plain protocol "
+                "error without the envelope. The error object's full field "
                 "set is documented in the error branch of each tool's outputSchema; "
                 "key repair fields: code, message, details (field, value, reason), "
                 "repair (next_step, tool, arguments, alternative, message), temporary, "
@@ -292,11 +358,25 @@ def capability_contract_payload() -> dict[str, Any]:
                 "is a bare list of similar published codes (advisory alternatives, not "
                 "corrections); to use one, re-call with it as `parameter`."
             ),
+            "value_echo": (
+                "`details.value` repeats numbers, timestamps that parsed, and ids or "
+                "codes that were looked up and not found (office, name, parameter, "
+                "state, section). Text that failed parsing or validation (a timestamp, "
+                "cursor, enum value or wrong-type argument) is never echoed, because it "
+                "could be anything; `value` is then omitted and `details.field` names the "
+                "argument. An unknown argument is named only if its name is short and plain "
+                "(letters and underscores). A same-tool `repair` repeats your "
+                "other arguments as sent."
+            ),
             "level_lookup_status": (
                 "With `with_status`, `partial` means some applicable levels did not "
                 "resolve: `status_class` is `unknown` (never a reassuring class from "
                 "incomplete data), `thresholds_active` keeps the resolved ones and "
-                "`thresholds_unresolved` lists `{level_id, reason}` for the rest. "
+                "`thresholds_unresolved` lists `{level_id, reason}` for the rest, with "
+                "`value`/`unit` when a level was read but not comparable. "
+                "`unresolved`: levels apply but none could be compared, because "
+                "a unit is missing or differs from the value's (reason `unit_mismatch`; "
+                "units are never converted). "
                 "`no_levels`: the listing succeeded, nothing resolved and no read failed "
                 "upstream; retrying will not change it. `lookup_failed`: the listing "
                 "failed or was incomplete (never cached; unlike `partial`, no level was "
@@ -332,8 +412,11 @@ def capability_contract_payload() -> dict[str, Any]:
         "response_shape": (
             "Optional fields are omitted from responses instead of being sent "
             "as null; treat a missing key as null. Exception: `value` and "
-            "`timestamp` on observations are sent as explicit nulls because "
-            "null there means 'no observation in the window'."
+            "`timestamp` on value, history and profile readings are sent as explicit "
+            "nulls, and every error carries `retry_after_ms`, null when no delay is known "
+            "or `temporary` is false. A null `value` means no value, unless the same reading has "
+            "`malformed: true` (history: the upstream value was not a finite number) or "
+            "`error` (profile: that sensor could not be read)."
         ),
         "deprecations": [],
         "deprecation_policy": (
@@ -389,9 +472,15 @@ def capabilities_payload() -> dict[str, Any]:
         "version": PKG_VERSION,
         "fingerprint": fp,
         "fingerprint_scope": fingerprint.FINGERPRINT_SCOPE,
+        "fingerprint_covers": contract["fingerprint_covers"],
         "description": contract["description"],
         "does_not": contract["does_not"],
         "first_call": contract["first_call"],
+        "data_provenance": contract["data_provenance"],
+        "protocol": contract["protocol"],
+        "read_only_hint": contract["read_only_hint"],
+        "call_deadline": contract["call_deadline"],
+        "pagination": contract["pagination"],
         "prerequisites": {
             "auth": contract["auth"],
             "api_root": cfg.api_root,
@@ -506,21 +595,32 @@ def overview_section_payload(
 
 
 def overview_chunk_payload(section_id: str, chunk_id: str) -> dict[str, Any] | None:
-    """Fetch one chunk of a section body by stable chunk id."""
+    """Fetch one chunk of a section body by stable chunk id.
+
+    `title` and `summary` are the section's; `next_chunk_id` is present only when
+    `has_more` is true.
+    """
     section = overview.get_section(section_id)
     if section is None:
         return None
-    chunk = section.get_chunk(chunk_id)
-    if chunk is None:
+    chunks = section.chunks()
+    index = next((i for i, c in enumerate(chunks) if c.chunk_id == chunk_id), None)
+    if index is None:
         return None
-    return {
+    chunk = chunks[index]
+    payload: dict[str, Any] = {
         "section_id": section.section_id,
+        "title": section.title,
+        "summary": section.summary,
         "chunk_id": chunk.chunk_id,
         "byte_range": list(chunk.byte_range),
         "sha256": chunk.sha256,
         "has_more": chunk.has_more,
         "body": chunk.text,
     }
+    if chunk.has_more:
+        payload["next_chunk_id"] = chunks[index + 1].chunk_id
+    return payload
 
 
 __all__ = [
