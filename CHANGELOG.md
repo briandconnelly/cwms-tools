@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Seasonal levels are read through cwms-python's `get_level_as_timeseries` again.
+  The workaround for cwms-python #286 made an equivalent request, so values do not
+  change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
+  `active_workarounds` in `cwms://capabilities` is now empty.
 - Rewrote the README as a short introduction for new users, with a worked example,
   Claude Code plugin install steps, and a `uvx` MCP config that works outside a
   checkout. CLI and MCP contract details moved to `docs/reference.md`.
@@ -23,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A seasonal threshold is reported as unresolved when CDA omits the observation's
+  unit. CDA answers `unit=EN` for seasonal levels with metric values, so the
+  threshold could be compared in the wrong unit.
 - Large office catalogs are now complete. CDA's catalog page cursors skip rows and
   return rows from other offices, so offices with more than 5000 locations or
   timeseries (NWDM, NWDP and SWT) could miss places or list ones they do not own.

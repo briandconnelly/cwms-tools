@@ -129,6 +129,7 @@ def test_fetch_level_value_constant_short_circuits(configured) -> None:
             "FOSS.Elev.Inst.0.Spillway Crest",
             office="SWT",
             effective_date=datetime(2026, 5, 17, tzinfo=UTC),
+            unit="ft",
         )
     assert result["variety"] == "constant"
     assert result["value"] == 1675.0

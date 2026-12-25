@@ -221,7 +221,7 @@ def test_fetch_level_value_empty_body_raises(configured, mocked, status) -> None
     at = datetime(2026, 5, 17, tzinfo=UTC)
 
     with pytest.raises(CwmsToolsError) as ex_info:
-        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     env = ex_info.value.envelope
     assert env.code is ErrorCode.UPSTREAM_ERROR
     assert env.temporary is True
@@ -230,28 +230,26 @@ def test_fetch_level_value_empty_body_raises(configured, mocked, status) -> None
     assert (env.details.field, env.details.value) == ("level_id", LEVEL_ID)
 
     # Control: a real constant level resolves.
-    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     assert (result["variety"], result["value"]) == ("constant", 1652.0)
 
 
 @EMPTY_BODIES
-def test_seasonal_workaround_empty_body_raises(configured, mocked, status) -> None:
+def test_seasonal_empty_body_raises(configured, mocked, status) -> None:
     mocked.add(responses.GET, LEVEL_CONFIG_URL, json=SEASONAL_CONFIG)
     mocked.add(responses.GET, LEVEL_TS_URL, body="", status=status)
     mocked.add(responses.GET, LEVEL_TS_URL, json={"units": "ft", "values": []})
     at = datetime(2026, 5, 17, tzinfo=UTC)
 
     with pytest.raises(CwmsToolsError) as ex_info:
-        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+        levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     _assert_empty_collection(
         ex_info, endpoint=f"/levels/{LEVEL_ID}/timeseries", field="level_id", value=LEVEL_ID
     )
-    assert ex_info.value.envelope.source.workaround == "issue-286"
 
     # Control: a real empty window is still a value-less seasonal result.
-    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at)
+    result = levels.fetch_level_value(LEVEL_ID, office="SWT", effective_date=at, unit="ft")
     assert (result["variety"], result["value"]) == ("seasonal", None)
-    assert result["source_workaround"] == "issue-286"
 
 
 # --------------------------------------------------------------------------

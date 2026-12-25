@@ -661,7 +661,8 @@ if you don't know about it.
 |---|---|
 | `cwms-python` is sync | Use `asyncio.to_thread()` from async code. The wrapper uses thread pools internally for multi-fetch (`max_workers=30`). |
 | Pandas is a required dependency | ~50MB install. Use `.json` accessor to avoid the conversion path. |
-| `get_level_as_timeseries` broken for seasonal levels | [Open issue #286, March 2026](https://github.com/HydrologicEngineeringCenter/cwms-python/issues/286). This is the keystone endpoint for value-with-context. Plan to either patch around it or hit CDA directly until upstream fixes. |
+| Level timeseries ignores `EN` | `/levels/{level_id}/timeseries` answers `unit=EN` with metric values labelled `EN`: observed 2026-12-24, MVS `Carlyle Lk.Elev.Inst.0.Seasonal Rule Curve` returned 135.0264 for both `EN` and `SI`, and 443.0 for `ft`. Always pass a real unit (`ft`, `m`, `ac-ft`), such as the observation's own. The endpoint also has no `effective-date` parameter; one is silently ignored. |
+| cwms-python issue #286 (seasonal levels) | [The report](https://github.com/HydrologicEngineeringCenter/cwms-python/issues/286) says `get_level_as_timeseries` returns wrong values for seasonal levels. Its thread traces this to different level data in different CDA databases, not the wrapper. Re-tested 2026-12-24: the reported level interpolates correctly, and the wrapper matched a direct request on 16 seasonal levels in NAP, SWL, SPK and MVS. |
 | Error suppression in some write paths | Issues #255, #277, #287 note silent failures on api-down / multithreaded store / store chunk errors. Read paths are mostly fine; verify on writes. |
 | `get_project` 406 on cwms-python ≤ 1.0.8 | Those versions request `application/json;version=2`, which CDA cannot produce for Project: `"Formatting error: No Format for this content-type and data-type (application/json;version=2, cwms.cda.data.dto.project.Project)"`. This hit every project probed (NWDM/FTPK, NWDM/GAPT, SWT/FOSS, NWDP/CHJ), not just FTPK. Fixed in 1.0.9, which requests `version=1`. |
 | `get_projects` (list) 406 on cwms-python ≤ 1.0.9 | Distinct from the single-project row above. The list call sent a header CDA rejects: `"Formatting error:Format header application/json;version=2 could not be parsed"`. Works from 1.0.10 (verified on 1.0.10 and 1.1.2, 2026-10-11). Observed per-office project counts on 2026-10-11: NWDM 109, NWDP 95, SPK 64, SWT 49, LRN 28, MVR 25, MVS 15. Results page via `next-page`; each entry carries project-owner, authorizing-law, cost, and description fields where set. |
@@ -738,9 +739,8 @@ virtual levels don't need client-side branching:
 5. Compare current observation to each threshold; classify status
    (e.g. "above top of conservation pool", "below action stage").
 
-*Caveat:* see §8 — the wrapper's `get_level_as_timeseries` has a
-known bug for seasonal levels. Hit CDA directly for that endpoint
-until fixed.
+*Caveat:* pass a real unit such as `ft`, not `EN`, to that endpoint
+(see §8).
 
 ### 9.4 "What's the forecast?"
 
@@ -803,8 +803,8 @@ back the most.
 Don't reinvent HTTP, retry, content negotiation, or DTO
 deserialization. cwms-python handles all that. The Python wrapper is
 sync; wrap calls in `asyncio.to_thread()` for async tool runtimes.
-For the handful of endpoints with known wrapper bugs (level-as-
-timeseries seasonal, currently), fall back to direct httpx calls.
+Where a wrapper reader gets in the way (its catalog readers always
+follow page cursors, see §8), call `cwms.api.get` directly.
 
 ### 10.2 Catalog enrichment is the highest-leverage addition
 
