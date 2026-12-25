@@ -12,7 +12,7 @@ import cwms
 import pytest
 import responses
 
-from cwms_tools.core import session
+from cwms_tools.core import session, values
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.units import same_unit
 from tests.surface_harness import API_ROOT, read_value, series_body, stub_catalog, stub_series
@@ -198,3 +198,25 @@ def test_a_non_finite_threshold_is_unresolved_beside_a_valid_one(detail, seasona
 def test_only_non_finite_thresholds_is_no_levels(detail) -> None:
     out = _read(detail, {"Top of Flood": {"value": float("inf"), "unit": "ft"}})
     assert (out["status_class"], out["level_lookup_status"]) == ("unknown", "no_levels")
+
+
+def test_the_requested_unit_never_stands_in_for_a_missing_one() -> None:
+    """A direct core caller may request `ft`; an unlabeled observation is still unknown."""
+    now = datetime.now(tz=UTC)
+    row = {"location-level-id": _level_id("Top of Flood"), "specified-level-id": "Top of Flood"}
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        stub_catalog(mocked)
+        at = int((now - timedelta(minutes=5)).timestamp() * 1000)
+        stub_series(mocked, series_body([[at, 20.0, 0]], units=None))
+        mocked.add(
+            responses.GET,
+            f"{API_ROOT}levels",
+            json={"levels": [{**row, "level-date": "2000-01-01T00:00:00Z"}]},
+        )
+        mocked.add(
+            responses.GET,
+            re.compile(rf"{API_ROOT}levels/.*"),
+            json={"constant-value": 10.0, "level-units-id": "ft"},
+        )
+        out = values.get_value("SWT", "FOSS", "Elev", unit="ft", classify_against_levels=True)
+    assert out["level_lookup_status"] == "unresolved"

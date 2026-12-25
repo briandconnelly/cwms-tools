@@ -11,7 +11,6 @@ import json
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import cwms
 import pytest
@@ -186,12 +185,12 @@ def test_max_window_is_accepted_on_every_surface(configured) -> None:
 @pytest.mark.parametrize("detail", ["summary", "full"])
 @pytest.mark.parametrize("rollup", ["raw", "daily"])
 def test_long_history_truncation_parity(configured, monkeypatch, rollup, detail) -> None:
-    """Past one 300 000-row page, only the raw response cap reports truncation."""
+    """Under the row budget, only the raw response cap reports truncation."""
     end = datetime(2026, 5, 1, tzinfo=UTC)
     last = end - timedelta(minutes=7)
     long_read = _payload([(last - timedelta(minutes=i), 1.0) for i in reversed(range(300_001))])
     monkeypatch.setattr(
-        timeseries.ts_api, "get_timeseries", lambda **_: SimpleNamespace(json=long_read)
+        timeseries.cwms_api, "get", lambda *_a, **_k: long_read | {"total": 300_001}
     )
     monkeypatch.setattr(timeseries, "require_canonical_ts_id", lambda *a, **k: TS_ID)
     window = ("2025-05-01T00:00:00Z", "2026-05-01T00:00:00Z")

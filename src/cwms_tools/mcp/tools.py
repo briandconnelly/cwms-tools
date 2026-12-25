@@ -566,13 +566,10 @@ def register_value_tools(mcp: FastMCP) -> None:
         unit: Annotated[Literal["EN", "SI"], _UNIT_HINT] = "EN",
         rollup: Annotated[
             Rollup,
-            "Downsample. 'raw' (default) returns every point and is capped at "
-            "5,000 (30 days of 15-minute data is ~2,900 points, ~220 KB); for "
-            "windows longer than about two days use 'hourly' or 'daily' — "
-            "per-bucket min/max/mean/count in `buckets`, "
-            "exempt from the raw cap. "
-            "`summary` is always present (null only when the window has no numeric "
-            "observations).",
+            "Downsample. 'raw' (default) returns points, at most 5,000 per response; for "
+            "windows longer than about two days use 'hourly' or 'daily': per-bucket "
+            "min/max/mean/count in `buckets`, at most 5,000 buckets. `summary` is always "
+            "present (null only when the window has no numeric values).",
         ] = Rollup.RAW,
         detail: Detail = Detail.SUMMARY,
     ) -> HistoryResponse | ErrorRef:
@@ -584,14 +581,14 @@ def register_value_tools(mcp: FastMCP) -> None:
         (check `ts_id`, `publisher`).
 
         Read `summary` for "how has X changed". For windows longer than about
-        two days use `rollup='hourly'` or `'daily'`: `'raw'` returns every point
-        up to a 5,000-point cap (30 days of 15-minute data is ~2,900 points,
-        ~220 KB), while the rollups return per-bucket aggregates in `buckets`
-        that are exempt from that cap; buckets align to begin_iso's UTC offset
-        (`bucket_offset`), fixed across DST (-08:00 = PST days). `summary` is
-        always present (null only when the window has no numeric
-        observations). `truncated` means only the raw-point cap trimmed
-        `values`: `summary` still covers the full window. Continue via
+        two days use `rollup='hourly'` or `'daily'`: `'raw'` returns at most
+        5,000 points (30 days of 15-minute data is ~2,900 points, ~220 KB),
+        while the rollups return aggregates in `buckets`, aligned to
+        begin_iso's UTC offset (`bucket_offset`), fixed across DST (-08:00 =
+        PST days). A window over 400,000 points, or needing over 5,000
+        buckets, is a `usage_error`: split it (or go hourly to daily).
+        `truncated` means only the raw cap trimmed `values`: `summary` still
+        covers the full window. Continue via
         `next_begin`, or use a rollup.
         """
         try:

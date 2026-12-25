@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import re
 import threading
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
@@ -26,7 +27,7 @@ from cwms_tools.core import (
     timeutil,
     units,
 )
-from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairIntent
 from cwms_tools.core.models import Rollup
 from cwms_tools.core.numeric import finite_float
 
@@ -41,6 +42,16 @@ ROLLUP_MODES: tuple[str, ...] = tuple(r.value for r in Rollup)
 #: (#66). `value_count` still reports the true (uncapped) count fetched; only
 #: the `values` array is capped.
 MAX_RAW_HISTORY_POINTS = 5_000
+
+#: Most upstream rows one history read may cover, in any rollup (#278): over 11 years of
+#: 15-minute data. A larger window is refused before its rows are processed. This bounds
+#: work and memory (one page of about 34 bytes per row, then one dict per row), not time.
+#: `get_value` is outside it: its window is limited to 366 days instead.
+MAX_HISTORY_POINTS = 400_000
+
+#: Most `hourly`/`daily` buckets returned (#278): 208 days of hours, 13.7 years of days.
+#: Counts non-empty buckets, so a sparse series may cover a longer window.
+MAX_HISTORY_BUCKETS = 5_000
 
 # How long the threshold/status lookup is allowed to take before the caller
 # is given back an unclassified value. CWMS's `/levels` endpoint is
@@ -464,6 +475,10 @@ def get_history(
 ) -> dict[str, Any]:
     """Windowed history for one (office, location, parameter).
 
+    A window with more than `MAX_HISTORY_POINTS` upstream rows, or a rollup with more
+    than `MAX_HISTORY_BUCKETS` buckets, is a `usage_error`: a successful `summary` always
+    covers the full requested window (#278).
+
     `rollup` controls the value shape (token cost): `raw` (default) returns
     every point up to `MAX_RAW_HISTORY_POINTS`; `hourly`/`daily` server-side
     downsample to per-bucket min/max/mean/count, so a trend question over a
@@ -485,7 +500,9 @@ def get_history(
     bucket_tz = _bucket_timezone(begin) if rollup != "raw" else None
     tsid = timeseries.require_canonical_ts_id(office, location, parameter)
     parts = publishers.parse_ts_id(tsid)
-    series = timeseries.fetch_window(tsid, office=office, begin=begin, end=end, unit=unit)
+    series = timeseries.fetch_window(
+        tsid, office=office, begin=begin, end=end, unit=unit, max_points=MAX_HISTORY_POINTS
+    )
     values = series["values"]
     response: dict[str, Any] = {
         "ts_id": tsid,
@@ -505,18 +522,21 @@ def get_history(
         "next_begin": None,
     }
     if rollup == "raw":
-        response["values"], capped, next_begin = _cap_raw_points(values)
-        if capped:
+        response["values"], next_begin = _cap_raw_points(values, begin=begin, end=end)
+        if next_begin is not None:
             response["truncated"] = True
             response["next_begin"] = next_begin
-            response["truncation_hint"] = _raw_cap_truncation_hint(next_begin)
+            response["truncation_hint"] = _raw_cap_truncation_hint(len(response["values"]))
     else:
         # Rolled-up: omit the raw points (the whole point is fewer rows) and
         # return the per-bucket aggregates instead.
         # Buckets align to begin's fixed UTC offset (#266).
         assert bucket_tz is not None
         response["values"] = []
-        response["buckets"] = _bucketize(values, rollup, bucket_tz)
+        buckets = _bucketize(values, rollup, bucket_tz)
+        if buckets is None:
+            raise _too_many_buckets_error(rollup, begin, end)
+        response["buckets"] = buckets
         response["bucket_offset"] = _format_offset(bucket_tz)
     return response
 
@@ -562,62 +582,84 @@ def _rfc3339(dt: datetime) -> str:
 
 
 def _cap_raw_points(
-    values: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], bool, str | None]:
-    """Cap raw points to `MAX_RAW_HISTORY_POINTS`, oldest-first.
+    values: list[dict[str, Any]], *, begin: datetime, end: datetime
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Cap raw points to `MAX_RAW_HISTORY_POINTS`, oldest first: `(points, next_begin)`.
 
-    Points are sorted by timestamp before capping — the upstream fetch is
-    normally already chronological, but sorting defensively guarantees the
-    kept prefix really is the earliest N points, so `next_begin` (derived
-    from the last *kept* point) can't skip an out-of-order point that would
-    otherwise have sorted past the naive slice boundary. Points with a
-    missing/unparseable timestamp sort last (can't be ordered), so they
-    don't displace genuinely-earliest data ahead of the cap.
+    Points sharing a timestamp are all kept and never split across pages (#279): the
+    page ends before the first instant that does not fit whole, and `next_begin` is that
+    instant, so following it returns every remaining point exactly once. `next_begin` is
+    None when nothing was cut.
 
-    Returns `(points, was_capped, next_begin)`. `next_begin` is one
-    millisecond after the last *returned* point's timestamp (CWMS timestamps
-    are millisecond-resolution), so a follow-up call with
-    `begin_iso=next_begin` has no duplicate or skipped point. It is
-    `None` only when every kept point lacks a parseable timestamp.
+    The window end is inclusive but a window may not be empty, so `next_begin` must be
+    before `end`: when only points at `end` remain, the last kept instant moves to the
+    next page with them. Raises rather than return a page that cannot be continued.
     """
     if len(values) <= MAX_RAW_HISTORY_POINTS:
-        return values, False, None
+        return values, None
     ordered = sorted(values, key=_timestamp_sort_key)
-    capped = ordered[:MAX_RAW_HISTORY_POINTS]
-    return capped, True, _next_begin_from_points(capped)
+    keys = [_timestamp_sort_key(point) for point in ordered]
+    if keys[-1][0]:  # unparseable timestamps sort last and could never be paged to
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            "The window needs more than one page, but some of its points have no usable "
+            "timestamp, so no continuation would reach them.",
+            reason=f"Narrow the window to at most {MAX_RAW_HISTORY_POINTS:,} points.",
+            endpoints_called=["/timeseries"],
+        )
+    cut = bisect_left(keys, keys[MAX_RAW_HISTORY_POINTS])
+    if cut and keys[cut][1] >= end.timestamp():
+        cut = bisect_left(keys, keys[cut - 1])
+    if not cut:
+        raise CwmsToolsError.of(
+            ErrorCode.USAGE_ERROR,
+            f"More than {MAX_RAW_HISTORY_POINTS:,} points fall at or next to "
+            f"{ordered[0]['timestamp']}, too many for one raw page, and a page never splits "
+            "points that share a timestamp.",
+            field="rollup",
+            value="raw",
+            reason="Use a rollup, which aggregates every point.",
+            repair_intent=_daily_rollup_intent(begin, end),
+            endpoints_called=["/timeseries"],
+        )
+    first_left = _parse_point_timestamp(ordered[cut])
+    assert first_left is not None  # every timestamp parsed, checked above
+    return ordered[:cut], first_left.isoformat().replace("+00:00", "Z")
+
+
+def _daily_rollup_intent(begin: datetime, end: datetime) -> RepairIntent | None:
+    """Retry with `rollup='daily'`, only when that cannot exceed the bucket cap itself."""
+    if (end - begin).days + 2 > MAX_HISTORY_BUCKETS:
+        return None
+    return RepairIntent("aggregate_by_day", {"rollup": Rollup.DAILY.value})
+
+
+def _too_many_buckets_error(rollup: str, begin: datetime, end: datetime) -> CwmsToolsError:
+    intent = _daily_rollup_intent(begin, end) if rollup == Rollup.HOURLY.value else None
+    return CwmsToolsError.of(
+        ErrorCode.USAGE_ERROR,
+        f"The window needs more than {MAX_HISTORY_BUCKETS:,} {rollup} buckets, the most one "
+        "response returns.",
+        field="rollup",
+        value=rollup,
+        reason=("Use rollup 'daily', or split" if intent else "Split")
+        + " the window into shorter ones and read each.",
+        repair_intent=intent,
+        endpoints_called=["/timeseries"],
+    )
 
 
 _parse_point_timestamp = timeutil.parse_point_timestamp
 _timestamp_sort_key = timeutil.timestamp_sort_key
 
 
-def _next_begin_from_points(points: list[dict[str, Any]]) -> str | None:
-    for point in reversed(points):
-        parsed = _parse_point_timestamp(point)
-        if parsed is None:
-            continue
-        return (parsed + timedelta(milliseconds=1)).isoformat().replace("+00:00", "Z")
-    return None
-
-
-def _raw_cap_truncation_hint(next_begin: str | None) -> str:
-    """Build the `truncation_hint` for a raw-mode response the local cap trimmed.
-
-    `next_begin` is None only when every kept point lacked a parseable
-    timestamp, so there is no continuation to offer.
-    """
-    if next_begin is not None:
-        return (
-            f"response capped at {MAX_RAW_HISTORY_POINTS} raw points; retry "
-            "with begin_iso=<next_begin> to continue, or set "
-            "rollup='hourly'/'daily' for a compact per-bucket summary of the "
-            "full requested window in one call."
-        )
+def _raw_cap_truncation_hint(returned: int) -> str:
+    """Build the `truncation_hint` for a raw-mode response the local cap trimmed."""
     return (
-        f"response capped at {MAX_RAW_HISTORY_POINTS} raw points but no "
-        "continuation timestamp could be derived; narrow the window and "
-        "re-request, or set rollup='hourly'/'daily' for a compact per-bucket "
-        "summary of the full requested window in one call."
+        f"returned the first {returned:,} raw points (cap {MAX_RAW_HISTORY_POINTS:,}); retry "
+        "with begin_iso=<next_begin> to continue, or set "
+        "rollup='hourly'/'daily' for a compact per-bucket summary of the "
+        "full requested window in one call."
     )
 
 
@@ -650,14 +692,15 @@ def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 def _bucketize(
     values: list[dict[str, Any]], rollup: str, tz: timezone = UTC
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Group points into hour/day buckets in fixed offset `tz` with min/max/mean/count.
 
     Buckets are half-open intervals floored to the hour (`hourly`) or calendar
     day (`daily`) in `tz` — the request's begin offset (#266), not the series'
     local timezone, and fixed across DST. The bucket `timestamp` is the
     interval start, spelled in `tz`. Only numeric observations contribute;
-    empty buckets are not emitted.
+    empty buckets are not emitted. Returns None as soon as more than
+    `MAX_HISTORY_BUCKETS` are needed.
     """
     buckets: dict[str, dict[str, Any]] = {}
     for point in values:
@@ -671,6 +714,8 @@ def _bucketize(
         agg = buckets.get(key)
         fvalue = float(value)
         if agg is None:
+            if len(buckets) >= MAX_HISTORY_BUCKETS:
+                return None
             buckets[key] = {
                 "timestamp": key,
                 "min": fvalue,

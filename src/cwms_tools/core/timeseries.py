@@ -4,6 +4,9 @@ Wraps `cwms.timeseries.timeseries.get_timeseries` with `multithread=False`
 (we own concurrency at the tool layer — see `core/concurrency.py`). It follows
 every `/timeseries` page, so a read is either complete or raises; there is no
 upstream row cap to detect (checked live: 342 452 points over two pages).
+
+A read with a row budget (`max_points`, #278) goes through `cwms.api.get` instead,
+because the wrapper would download every page before we could count them.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import cwms.api as cwms_api
 import cwms.timeseries.timeseries as ts_api
 
 from cwms_tools.core import catalog, depth, publishers, timeutil
@@ -27,21 +31,28 @@ def fetch_window(
     begin: datetime,
     end: datetime,
     unit: str = "EN",
+    max_points: int | None = None,
 ) -> dict[str, Any]:
     """Fetch a windowed timeseries via cwms-python.
 
     Forces `multithread=False` (the bounded executor at the tool layer owns
-    concurrency).
+    concurrency). With `max_points`, a window holding more rows is refused with
+    `usage_error` after at most one page of that size, before any row is normalized.
     """
-    with upstream_call("/timeseries", operation="timeseries fetch", page_selector="values"):
-        data = ts_api.get_timeseries(
-            ts_id=ts_id,
-            office_id=office,
-            begin=begin,
-            end=end,
-            unit=unit,
-            multithread=False,
+    if max_points is not None:
+        data: Any = _fetch_one_page(
+            ts_id, office=office, begin=begin, end=end, unit=unit, max_points=max_points
         )
+    else:
+        with upstream_call("/timeseries", operation="timeseries fetch", page_selector="values"):
+            data = ts_api.get_timeseries(
+                ts_id=ts_id,
+                office_id=office,
+                begin=begin,
+                end=end,
+                unit=unit,
+                multithread=False,
+            )
     # A real empty window still carries `values: []`; `{}` is an empty body (#152).
     payload = require_collection(
         data.json if hasattr(data, "json") else data,
@@ -63,6 +74,77 @@ def fetch_window(
         "values": _values_from_payload(payload),
         "raw": payload,
     }
+
+
+def _fetch_one_page(
+    ts_id: str, *, office: str, begin: datetime, end: datetime, unit: str, max_points: int
+) -> dict[str, Any]:
+    """The whole window in one `/timeseries` page of at most `max_points` rows (#278).
+
+    CDA reports the window's row count as `total` on every page, so an oversized window
+    is known from the first one. The result is complete or this raises: `usage_error`
+    when the window is too large, `upstream_error` when the page does not add up to its
+    own `total`. A mirror that reports no `total` is trusted when it offers no next page.
+    """
+    params: dict[str, Any] = {
+        "office": office,
+        "name": ts_id,
+        "unit": unit,
+        "begin": begin.isoformat(),
+        "end": end.isoformat(),
+        "page-size": max_points,
+        "trim": True,  # as cwms-python: drop null padding outside the series' extent
+    }
+    with upstream_call("/timeseries", operation="timeseries fetch"):
+        payload = cwms_api.get("timeseries", params, api_version=2)
+    payload = require_collection(
+        payload,
+        keys=("values",),
+        endpoint="/timeseries",
+        operation="timeseries fetch",
+        field="ts_id",
+        value=ts_id,
+    )
+    rows = len(payload["values"])
+    total = payload.get("total", rows)
+    more = payload.get("next-page") is not None
+    if type(total) is not int or total < 0:
+        raise _incomplete_window_error(ts_id, f"its row total is malformed ({total!r:.40})")
+    if max(total, rows) > max_points or (more and "total" not in payload):
+        raise _too_many_points_error(begin, end, total=max(total, rows), max_points=max_points)
+    if more or total != rows:
+        raise _incomplete_window_error(ts_id, f"it holds {rows} of {total} rows")
+    return payload
+
+
+def _incomplete_window_error(ts_id: str, why: str) -> CwmsToolsError:
+    return CwmsToolsError.of(
+        ErrorCode.UPSTREAM_ERROR,
+        f"timeseries fetch: the upstream page for /timeseries is unusable: {why}.",
+        field="ts_id",
+        value=ts_id,
+        endpoints_called=["/timeseries"],
+        temporary=True,
+    )
+
+
+def _too_many_points_error(
+    begin: datetime, end: datetime, *, total: int, max_points: int
+) -> CwmsToolsError:
+    count = f"{total:,}" if total > max_points else f"more than {max_points:,}"
+    reason = (
+        "Nothing was summarized. Split the window into shorter ones and read each; a rollup "
+        "does not help, because it reads the same points."
+    )
+    if total > max_points:
+        days = (end - begin) * (max_points / total) / timedelta(days=1)
+        reason += f" At this window's average density, about {days:.3g} days fit in one read."
+    return CwmsToolsError.of(
+        ErrorCode.USAGE_ERROR,
+        f"The window holds {count} points; one history read covers at most {max_points:,}.",
+        reason=reason,
+        endpoints_called=["/timeseries"],
+    )
 
 
 def fetch_latest(

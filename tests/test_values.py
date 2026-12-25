@@ -398,7 +398,7 @@ def test_get_history_raw_caps_response_points(configured) -> None:
     assert payload["next_begin"] is not None
     last_dt = datetime.fromisoformat(last_returned.replace("Z", "+00:00"))
     next_dt = datetime.fromisoformat(payload["next_begin"].replace("Z", "+00:00"))
-    assert next_dt == last_dt + timedelta(milliseconds=1)  # continuation seam, not window end
+    assert next_dt == last_dt + timedelta(minutes=1)  # the first point left out (#279)
 
 
 def test_get_history_raw_under_cap_is_not_truncated(configured) -> None:
@@ -482,12 +482,11 @@ def test_get_history_raw_cap_sorts_out_of_order_points_before_capping(
     assert [v["timestamp"] for v in payload["values"]] == sorted(returned_timestamps)
 
 
-def test_get_history_raw_cap_hint_has_no_next_begin_when_timestamps_unparseable(
+def test_get_history_raw_over_cap_with_unparseable_timestamps_is_an_error(
     configured, monkeypatch
 ) -> None:
-    """If every capped point lacks a parseable timestamp, `next_begin` is
-    `None` — the hint must not reference it and should fall back to
-    'narrow the window' instead (#66)."""
+    """No continuation can reach a point without a timestamp, so the page is refused
+    instead of being returned as truncated with nowhere to go (#66, #279)."""
     monkeypatch.setattr(
         values.timeseries,
         "require_canonical_ts_id",
@@ -508,13 +507,9 @@ def test_get_history_raw_cap_hint_has_no_next_begin_when_timestamps_unparseable(
     }
     monkeypatch.setattr(values.timeseries, "fetch_window", lambda *a, **k: fake_series)
 
-    payload = values.get_history("SWT", "FOSS", "Elev", begin=start, end=start + timedelta(days=1))
-
-    assert payload["truncated"] is True
-    assert payload["next_begin"] is None
-    assert payload["truncation_hint"] is not None
-    assert "begin_iso" not in payload["truncation_hint"]
-    assert "narrow the window" in payload["truncation_hint"]
+    with pytest.raises(CwmsToolsError) as exc:
+        values.get_history("SWT", "FOSS", "Elev", begin=start, end=start + timedelta(days=1))
+    assert exc.value.envelope.code is ErrorCode.UPSTREAM_ERROR
 
 
 def test_timestamp_sort_key_pushes_malformed_string_timestamps_last() -> None:
@@ -544,8 +539,6 @@ def test_timestamp_sort_key_orders_chronologically_not_lexicographically() -> No
     # Feed them in lexicographic ('.' < 'Z') order to prove the key re-sorts.
     ordered = sorted([frac, whole], key=values._timestamp_sort_key)
     assert ordered == [whole, frac]
-    # `next_begin` must derive from the true-latest point (frac), + 1 ms.
-    assert values._next_begin_from_points(ordered) == "2026-05-01T00:00:00.501000Z"
 
 
 # --------------------------------------------------------------------------
@@ -814,8 +807,10 @@ def _stub_long_read(monkeypatch, *, end: datetime) -> None:
     last_ms = int((end - timedelta(minutes=7)).timestamp() * 1000)
     rows = [[last_ms - i * 60_000, float(i), 0] for i in reversed(range(_LONG_READ))]
 
-    resp = SimpleNamespace(json={"values": rows, "units": "ft"})
+    body = {"values": rows, "units": "ft", "total": len(rows)}
+    resp = SimpleNamespace(json=body)
     monkeypatch.setattr(values.timeseries.ts_api, "get_timeseries", lambda **kw: resp)
+    monkeypatch.setattr(values.timeseries.cwms_api, "get", lambda *a, **kw: body)
     monkeypatch.setattr(
         values.timeseries,
         "require_canonical_ts_id",

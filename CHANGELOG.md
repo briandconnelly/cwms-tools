@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The workaround for cwms-python #286 made an equivalent request, so values do not
   change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
   `active_workarounds` in `cwms://capabilities` is now empty.
+- `cwms_get_history` and `cwms-tools value history` refuse a window with more than
+  400,000 points, or a rollup with more than 5,000 buckets, with `usage_error`. They
+  used to process any size. Split the window, or go from hourly to daily buckets (#278).
+- `level_lookup_status` has a new value, `unresolved`: thresholds exist, but none could be
+  compared because a unit is missing or different (#277).
+- Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
+  imply that every value is an observation. The tools do not read CDA's forecast
+  endpoints, but a series they select may hold computed or forecast values (#281).
 - Rewrote the README as a short introduction for new users, with a worked example,
   Claude Code plugin install steps, and a `uvx` MCP config that works outside a
   checkout. CLI and MCP contract details moved to `docs/reference.md`.
@@ -27,6 +35,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cwms_get_value` with `with_status` no longer compares numbers in different or unknown
+  units. A 20 ft reading was reported as 10 above a 10 m flood level. Such thresholds are
+  now in `thresholds_unresolved` with reason `unit_mismatch`, their value and unit (#277).
+- Following `next_begin` no longer loses points that share a timestamp at the 5,000-point
+  boundary. `next_begin` is now the first instant left out instead of one millisecond
+  after the last point returned (#279).
+- NaN, infinite and non-numeric upstream values no longer cause an unstructured error or
+  enter a calculation. History returns them as null with `malformed: true` and a
+  `malformed_count`. A malformed latest value is an `upstream_error`, and a malformed
+  threshold is unresolved (#280).
+- An unreadable row in a `/timeseries` response is an `upstream_error` instead of a
+  silently dropped point (#280). So is a history response that holds fewer rows than it
+  reports (#278).
+- The `window_hours` error names a history command that exists, with its real arguments,
+  on both surfaces (#282).
 - A seasonal threshold is reported as unresolved when CDA omits the observation's
   unit. CDA answers `unit=EN` for seasonal levels with metric values, so the
   threshold could be compared in the wrong unit.

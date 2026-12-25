@@ -761,7 +761,8 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
         default=None,
         description=(
             "When `truncated`, the RFC3339 `begin` for the next request to "
-            "continue with no gap/dup. Omitted otherwise."
+            "continue with no gap/dup: the first instant left out. Points sharing a "
+            "timestamp stay on one page. Omitted otherwise."
         ),
     )
     source: SourceMeta

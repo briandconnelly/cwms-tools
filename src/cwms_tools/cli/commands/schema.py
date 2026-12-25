@@ -445,7 +445,8 @@ def _commands() -> list[dict[str, Any]]:
                         "'raw' returns every point (server-side 5,000-point cap; "
                         "30 days of 15-minute data is ~2,900 points). For windows "
                         "longer than about two days use 'hourly'/'daily': per-bucket "
-                        "min/max/mean/count, not subject to that cap. `summary` is "
+                        "min/max/mean/count, at most 5,000 buckets. A window over 400,000 "
+                        "points, or too many buckets, is `usage_error`. `summary` is "
                         "always present regardless of rollup."
                     ),
                 ),

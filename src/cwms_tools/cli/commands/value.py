@@ -281,8 +281,9 @@ def history(
                 "5,000 — see `truncated`; 30 days of 15-minute data is ~2,900 "
                 "points, ~220 KB). For windows longer than about two days use "
                 "'hourly'/'daily', which return per-bucket min/max/mean/count "
-                "(buckets aligned to --begin's UTC offset; see `bucket_offset`) "
-                "and are not subject to that cap. The `summary` "
+                "(buckets aligned to --begin's UTC offset; see `bucket_offset`), "
+                "at most 5,000 buckets. A window over 400,000 points is refused under "
+                "any rollup. The `summary` "
                 "key is always present regardless of rollup (null only when the "
                 "window has no numeric observations)."
             ),
@@ -303,7 +304,10 @@ def history(
     via `next_begin` until `truncated` is false. `summary` still covers the
     full window. For trend questions, read `summary` or pass
     `--rollup hourly|daily` for a compact per-bucket view of the full window
-    in one call.
+    in one call. Points sharing a timestamp are never split across responses.
+
+    A window over 400,000 points, or needing over 5,000 buckets, exits 2 with
+    `usage_error` and no partial result: split it, or go from hourly to daily.
     """
     office, name, parameter = _parse_id(id_spec)
     try:

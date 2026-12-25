@@ -24,9 +24,9 @@ def _invalid_window(value: Any) -> CwmsToolsError:
         reason=(
             f"Pass a look-back of 1 to {MAX_WINDOW_HOURS} hours (366 days), e.g. "
             "window_hours=24. For a longer span, read the history of one location and "
-            "parameter (from a profile, one depth sensor at a time): MCP `cwms_get_history` "
-            "with `begin_iso` and `end_iso`, or CLI `cwms-tools value history` with "
-            "`--begin` and `--end`."
+            "parameter (from a profile, name one depth sensor, not its parent): "
+            "MCP `cwms_get_history` with `begin_iso` and `end_iso`, or "
+            "CLI `cwms-tools value history` with `--begin` and `--end`."
         ),
     )
 
