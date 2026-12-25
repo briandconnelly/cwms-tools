@@ -679,7 +679,6 @@ def _resolve_scope(
         raise pagination.invalid_cursor(
             "cursor's locked office set no longer fits the per-call fan-out budget "
             "(cache expired, or the cursor is invalid); restart without `cursor`",
-            offending_value=", ".join(offices_skipped)[: pagination.CURSOR_ECHO_MAX],
         )
     return (
         decoded,

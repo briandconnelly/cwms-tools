@@ -170,6 +170,11 @@ def _error_tool_result(ref: ErrorRef) -> ToolResult:
     )
 
 
+def error_result(err: CwmsToolsError) -> ToolResult:
+    """The tool result for `err`, stamped, for callers outside a tool handler."""
+    return _error_tool_result(error_ref(err))
+
+
 def iserror_aware(fn):
     """Decorate a tool handler so a returned `ErrorRef` becomes a protocol error.
 
@@ -818,6 +823,7 @@ async def _safe(
 
 __all__ = [
     "error_ref",
+    "error_result",
     "iserror_aware",
     "register_place_tools",
     "register_publisher_tools",

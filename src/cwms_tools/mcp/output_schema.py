@@ -86,7 +86,7 @@ COMPACT_ERROR_SCHEMA: Final[dict[str, Any]] = {
                     "required": ["next_step", "tool", "arguments"],
                 },
                 "temporary": {"type": "boolean"},
-                "retry_after_ms": {"type": "integer"},
+                "retry_after_ms": {"type": ["integer", "null"]},
                 "rate_limit_remaining": {"type": "integer"},
                 "request_id": {"type": "string"},
                 "protocol_request_id": {"type": "string"},
@@ -100,10 +100,10 @@ COMPACT_ERROR_SCHEMA: Final[dict[str, Any]] = {
                     },
                 },
             },
-            "required": ["code", "message"],
+            "required": ["code", "message", "temporary", "retry_after_ms"],
         },
     },
-    "required": ["error"],
+    "required": ["ok", "error"],
 }
 
 

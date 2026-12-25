@@ -681,15 +681,15 @@ def _counting_producer(monkeypatch) -> list[tuple]:
 
 
 @pytest.mark.parametrize(
-    ("ids", "bad"),
+    ("ids", "where"),
     [
-        (["A/B/C", "D/E/F", "bad-id"], "bad-id"),
-        (["bad-id", "A/B/C", "D/E/F"], "bad-id"),
-        (["A/B/C", "bad-id", "D/E/F"], "bad-id"),
-        (["A/B/C", "D//F"], "D//F"),
+        (["A/B/C", "D/E/F", "bad-id"], "Id 3 of 3"),
+        (["bad-id", "A/B/C", "D/E/F"], "Id 1 of 3"),
+        (["A/B/C", "bad-id", "D/E/F"], "Id 2 of 3"),
+        (["A/B/C", "D//F"], "Id 2 of 2"),
     ],
 )
-def test_value_get_malformed_id_anywhere_makes_no_producer_calls(monkeypatch, ids, bad) -> None:
+def test_value_get_malformed_id_anywhere_makes_no_producer_calls(monkeypatch, ids, where) -> None:
     """#228: a malformed id is detected before any producer call, whatever its position."""
     calls = _counting_producer(monkeypatch)
     result = runner.invoke(app, ["value", "get", *ids])
@@ -699,7 +699,7 @@ def test_value_get_malformed_id_anywhere_makes_no_producer_calls(monkeypatch, id
     err = json.loads(result.stderr)["error"]
     assert err["code"] == "usage_error"
     assert err["details"]["field"] == "id"
-    assert err["details"]["value"] == bad
+    assert err["message"].startswith(where)
 
 
 def test_value_get_valid_batch_keeps_order_and_inline_failures(monkeypatch) -> None:

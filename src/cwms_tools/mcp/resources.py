@@ -121,11 +121,12 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     # rollup repair) if any code is an NW district stub (#183), else
     # `invalid_field` (#163).
     "cwms_publishers_for_parameter": ["ghost_office", "invalid_field"],
-    "cwms_get_overview_section": ["not_found", "usage_error"],
+    "cwms_get_overview_section": ["invalid_field", "not_found", "usage_error"],
     # offices_payload() degrades upstream fetch / cache failures to the documented
-    # fallback slice with partial: true; the only error path is the per-call
+    # fallback slice with partial: true; the only producer error path is the per-call
     # deadline (executor queue past its budget, #220), reported as upstream_error.
-    "cwms_list_offices": ["upstream_error"],
+    # `invalid_field` is any argument passed to this argument-less tool (#285).
+    "cwms_list_offices": ["invalid_field", "upstream_error"],
 }
 
 # Every tool uses the same internal-error boundary.
@@ -189,8 +190,8 @@ ISSUE_REPORTING = (
     "A defect in cwms-tools itself is a malformed envelope, a repair hint that "
     "cannot be followed, a response that contradicts its outputSchema, or a "
     "tool handler that raises an unexpected exception instead of returning "
-    "the {ok: false} envelope. Not a defect: a malformed argument rejected by "
-    "the protocol/schema layer before the handler runs (see error_handling), "
+    "the {ok: false} envelope. Not a defect: an argument rejected as "
+    "invalid_field (see error_handling), "
     "a ghost record or NW district stub (expected CDA shape, answered by the "
     "repair hint), a CDA outage or 5xx correctly reported as upstream_error, a "
     "rate_limited reply, or a cwms-python bug already listed in "
@@ -281,15 +282,17 @@ def capability_contract_payload() -> dict[str, Any]:
         "error_codes_reserved": list(RESERVED_ERROR_CODES),
         "error_handling": {
             "tools": (
-                "Semantic tool failures (not-found, ghost-office, the usage/field "
-                "validation this server performs, upstream errors) return the in-band "
+                "Tool failures (invalid arguments, not-found, ghost-office, usage "
+                "errors, upstream errors) return the in-band "
                 "envelope {ok: false, error: {...}} in structuredContent AND set "
-                "protocol isError:true. Discriminate on the `ok` field — that is the "
+                "protocol isError:true. Discriminate on the `ok` field, which every tool "
+                "result carries — that is the "
                 "stable, branchable contract across MCP clients; isError is an additive "
-                "signal layered on top, not the discriminator. Malformed-argument "
-                "errors rejected by the protocol/schema layer BEFORE a handler runs "
-                "(wrong type, missing required arg, out-of-enum value) surface as plain "
-                "protocol errors without this envelope. The error object's full field "
+                "signal layered on top, not the discriminator. A missing, unknown, "
+                "wrong-type or out-of-enum argument is `invalid_field`: `message` names "
+                "every rejected argument, `details` describes the first. Only a call "
+                "to an unknown tool, or a malformed request, is a plain protocol "
+                "error without the envelope. The error object's full field "
                 "set is documented in the error branch of each tool's outputSchema; "
                 "key repair fields: code, message, details (field, value, reason), "
                 "repair (next_step, tool, arguments, alternative, message), temporary, "
@@ -300,6 +303,14 @@ def capability_contract_payload() -> dict[str, Any]:
                 "either way. One exception: cwms_search_places' `parameter_suggestions` "
                 "is a bare list of similar published codes (advisory alternatives, not "
                 "corrections); to use one, re-call with it as `parameter`."
+            ),
+            "value_echo": (
+                "`details.value` repeats numbers, timestamps that parsed, and ids or "
+                "codes that were looked up and not found (office, name, parameter, "
+                "state, section). Text that failed parsing or validation (a timestamp, "
+                "cursor, enum value or wrong-type argument) is never echoed, because it "
+                "could be anything; `value` is then omitted and `details.field` names the "
+                "argument. A same-tool `repair` repeats your other arguments as sent."
             ),
             "level_lookup_status": (
                 "With `with_status`, `partial` means some applicable levels did not "
@@ -346,7 +357,8 @@ def capability_contract_payload() -> dict[str, Any]:
             "Optional fields are omitted from responses instead of being sent "
             "as null; treat a missing key as null. Exception: `value` and "
             "`timestamp` on value, history and profile readings are sent as explicit "
-            "nulls. A null `value` means no value, unless the same reading has "
+            "nulls, and every error carries `retry_after_ms`, null when no delay is known "
+            "or `temporary` is false. A null `value` means no value, unless the same reading has "
             "`malformed: true` (history: the upstream value was not a finite number) or "
             "`error` (profile: that sensor could not be read)."
         ),

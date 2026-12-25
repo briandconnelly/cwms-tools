@@ -391,7 +391,7 @@ def test_get_history_handler_rejects_bad_begin_iso(configured) -> None:
     err = payload["error"]
     assert err["code"] == "invalid_field"
     assert err["details"]["field"] == "begin_iso"
-    assert err["details"]["value"] == "not-a-date"
+    assert "value" not in err["details"]
     assert "RFC3339" in err["details"]["reason"]
     assert err["request_id"]
     assert "source" in err
@@ -400,20 +400,16 @@ def test_get_history_handler_rejects_bad_begin_iso(configured) -> None:
 def test_get_value_handler_rejects_unknown_unit(configured) -> None:
     """`unit` is `Literal["EN", "SI"]`. FastMCP/pydantic validates the
     argument before the tool body runs, so the schema itself rejects
-    invalid values (Codex review F5). FastMCP 4 surfaces pydantic's error
-    as its own `ValidationError`."""
-    from fastmcp.exceptions import ValidationError
-
+    invalid values (Codex review F5), reported in the envelope (#285)."""
     server = build_server()
-    with pytest.raises(ValidationError) as excinfo:
-        _call(
-            server,
-            "cwms_get_value",
-            {"office": "SWT", "name": "FOSS", "parameter": "Elev", "unit": "bogus"},
-        )
-    msg = str(excinfo.value)
-    assert "unit" in msg
-    assert "'EN'" in msg and "'SI'" in msg
+    result = _call(
+        server,
+        "cwms_get_value",
+        {"office": "SWT", "name": "FOSS", "parameter": "Elev", "unit": "bogus"},
+    )
+    err = _branch(result.structured_content)["error"]
+    assert err["details"]["field"] == "unit"
+    assert "'EN'" in err["details"]["reason"] and "'SI'" in err["details"]["reason"]
 
 
 def test_get_history_handler_rejects_bad_end_iso(configured) -> None:
@@ -435,7 +431,7 @@ def test_get_history_handler_rejects_bad_end_iso(configured) -> None:
     err = payload["error"]
     assert err["code"] == "invalid_field"
     assert err["details"]["field"] == "end_iso"
-    assert err["details"]["value"] == "still-not"
+    assert "value" not in err["details"]
 
 
 def test_get_history_handler_returns_values(configured) -> None:

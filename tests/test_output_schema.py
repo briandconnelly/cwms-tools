@@ -50,10 +50,13 @@ def test_compact_error_schema_field_set_matches_error_envelope() -> None:
 
 
 def test_compact_error_schema_required_fields_match_error_envelope() -> None:
-    """A field's required/optional status changing must be mirrored here too."""
+    """A field's required/optional status changing must be mirrored here too.
+
+    `temporary` and `retry_after_ms` have defaults, but every envelope sends them (#285).
+    """
     envelope_required = set(ErrorEnvelope.model_json_schema()["required"])
     compact_required = set(COMPACT_ERROR_SCHEMA["properties"]["error"]["required"])
-    assert compact_required == envelope_required
+    assert compact_required == envelope_required | {"temporary", "retry_after_ms"}
 
 
 def test_compact_error_schema_code_enum_matches_error_code() -> None:
@@ -378,6 +381,12 @@ def _mutations():
     def bool_retry(p):
         p["result"]["error"]["retry_after_ms"] = True
 
+    def missing_ok(p):
+        del p["result"]["ok"]
+
+    def missing_retry(p):
+        del p["result"]["error"]["retry_after_ms"]
+
     def float_retry(p):
         p["result"]["error"]["retry_after_ms"] = 1.5
 
@@ -401,6 +410,8 @@ def _mutations():
         null_message,
         bool_retry,
         float_retry,
+        missing_ok,
+        missing_retry,
         unknown_code,
         null_details,
         empty_details,

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, ClassVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -175,6 +175,8 @@ class ErrorEnvelope(CompactDumpMixin, BaseModel):
     parser handles MCP and CLI errors.
     """
 
+    # Always sent beside `temporary`: null means "no known delay" (#285).
+    _keep_null: ClassVar[frozenset[str]] = frozenset({"retry_after_ms"})
     model_config = ConfigDict(extra="forbid")
 
     code: ErrorCode
@@ -196,6 +198,13 @@ class ErrorEnvelope(CompactDumpMixin, BaseModel):
     # Provenance lives solely under `source` (mirroring the success-side #70
     # decision to keep endpoint provenance in one nested place, not also flat).
     source: SourceInfo = Field(default_factory=SourceInfo)
+
+    @model_validator(mode="after")
+    def _no_delay_unless_temporary(self) -> ErrorEnvelope:
+        """A delay on a failure that will not clear would invite a pointless retry."""
+        if not self.temporary:
+            self.retry_after_ms = None
+        return self
 
 
 #: `Retry-After` values are capped at one day when parsed.

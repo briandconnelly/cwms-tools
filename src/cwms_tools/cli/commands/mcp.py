@@ -121,9 +121,8 @@ def serve(
         emit_error(
             CwmsToolsError.of(
                 ErrorCode.USAGE_ERROR,
-                f"Unknown transport {transport!r}.",
+                "Unknown transport.",
                 field="transport",
-                value=transport,
                 reason="Use --transport stdio or streamable-http.",
             )
         )
