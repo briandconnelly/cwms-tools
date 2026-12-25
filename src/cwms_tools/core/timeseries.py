@@ -383,7 +383,11 @@ def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:
-    if ts_ms is None:
+    """Epoch milliseconds as RFC3339, or None unless `ts_ms` is a whole number of them.
+
+    Rounding a fraction could invent a tie, and `True` would become 1970.
+    """
+    if isinstance(ts_ms, bool) or (isinstance(ts_ms, float) and not ts_ms.is_integer()):
         return None
     try:
         dt = datetime.fromtimestamp(int(ts_ms) / 1000, tz=UTC)

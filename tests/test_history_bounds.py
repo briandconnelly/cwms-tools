@@ -327,7 +327,7 @@ def test_a_tie_that_exactly_fills_a_page_is_returned(monkeypatch, detail) -> Non
 
 @DETAILS
 @ROLLUPS
-@pytest.mark.parametrize("stamp", ["bad", None, float("inf")])
+@pytest.mark.parametrize("stamp", ["bad", None, float("inf"), True, 1767225600000.75])
 def test_a_row_with_an_unusable_timestamp_is_an_error(detail, rollup, stamp) -> None:
     """Dropping it would leave a summary that silently misses a sample."""
     rows = [[round(T0.timestamp() * 1000), 1.0, 0], [stamp, 9.0, 0]]
@@ -344,6 +344,28 @@ def test_a_continuation_never_moves_backward(monkeypatch, detail) -> None:
     with FakeCda([], values=rows, total=4):
         out = read_history(detail, iso(T0), iso(T0 + timedelta(hours=1)))
     assert out["error"]["code"] == "upstream_error"
+
+
+@DETAILS
+@ROLLUPS
+@pytest.mark.parametrize("minutes", [-1, 3])
+def test_points_outside_the_window_are_never_summarized(detail, rollup, minutes) -> None:
+    rows = [[round((T0 + m * MINUTE).timestamp() * 1000), 1.0, 0] for m in sorted([1, minutes])]
+    with FakeCda([], values=rows, total=2):
+        out = read_history(detail, iso(T0), iso(T0 + 2 * MINUTE), rollup)
+    assert out["error"]["code"] == "upstream_error"
+
+
+def test_a_continuation_must_fall_inside_the_window(monkeypatch) -> None:
+    """The window check has a second of slack; the continuation itself has none."""
+    _limits(monkeypatch, raw=2)
+    end = T0 + MINUTE
+    late = [end + timedelta(milliseconds=ms) for ms in (100, 200)]
+    points = [{"timestamp": iso(t), "value": 1.0} for t in (T0, *late)]
+    values._require_points_in_window(points, begin=T0, end=end)
+    with pytest.raises(CwmsToolsError) as exc:
+        values._cap_raw_points(points, begin=T0, end=end)
+    assert exc.value.envelope.code is ErrorCode.UPSTREAM_ERROR
 
 
 def test_no_daily_retry_for_an_offset_a_rollup_rejects(monkeypatch) -> None:

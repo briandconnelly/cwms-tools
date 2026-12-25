@@ -12,8 +12,11 @@ from typing import Any
 #: `EN`/`SI` name unit systems, not units: `EN` can mean ft, cfs or degF.
 UNIT_SYSTEMS = frozenset({"en", "si"})
 
-#: Labels that say the unit is not known; two of them agreeing proves nothing.
-_PLACEHOLDERS = frozenset({"unknown", "undefined", "none", "null"})
+#: Labels that say the unit is not known; two of them agreeing proves nothing. Not an
+#: allowlist of CDA's units: a frozen copy would stop comparing any unit CDA adds.
+_PLACEHOLDERS = frozenset(
+    {"unknown", "undefined", "unspecified", "none", "null", "nan", "n/a", "na", "-", "--", "?"}
+)
 
 #: Spellings of one unit, copied from CDA's `GET /units` (read 2026-12-24), for the units
 #: CWMS levels commonly use. Matched case-insensitively: in that listing no spelling,

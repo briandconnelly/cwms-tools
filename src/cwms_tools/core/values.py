@@ -505,6 +505,7 @@ def get_history(
         tsid, office=office, begin=begin, end=end, unit=unit, max_points=MAX_HISTORY_POINTS
     )
     values = series["values"]
+    _require_points_in_window(values, begin=begin, end=end)
     response: dict[str, Any] = {
         "ts_id": tsid,
         "office_id": office,
@@ -627,16 +628,34 @@ def _cap_raw_points(
         )
     first_left = _parse_point_timestamp(ordered[cut])
     assert first_left is not None  # every timestamp parsed, checked above
-    if first_left <= begin:
-        raise CwmsToolsError.of(
-            ErrorCode.UPSTREAM_ERROR,
-            "Upstream returned points from before the requested window, so no continuation "
-            "can be offered.",
-            reason="Retry, or use a shorter window.",
-            endpoints_called=["/timeseries"],
-            temporary=True,
-        )
+    if not begin < first_left < end:
+        raise _outside_window_error()
     return ordered[:cut], first_left.isoformat().replace("+00:00", "Z")
+
+
+def _require_points_in_window(
+    values: list[dict[str, Any]], *, begin: datetime, end: datetime
+) -> None:
+    """Raise if upstream returned a point outside the window it was asked for.
+
+    It would be summarized as part of the window and could yield a `next_begin` outside
+    it. One second of slack allows for a server that drops fractions of a second.
+    """
+    slack = timedelta(seconds=1)
+    for point in values:
+        at = _parse_point_timestamp(point)
+        if at is not None and not begin - slack <= at <= end + slack:
+            raise _outside_window_error()
+
+
+def _outside_window_error() -> CwmsToolsError:
+    return CwmsToolsError.of(
+        ErrorCode.UPSTREAM_ERROR,
+        "Upstream returned points from outside the requested window.",
+        reason="Retry. If it fails again, the server does not honor the window bounds.",
+        endpoints_called=["/timeseries"],
+        temporary=True,
+    )
 
 
 def _daily_rollup_intent(begin: datetime, end: datetime) -> RepairIntent | None:

@@ -827,17 +827,17 @@ immediately knows which carry data."
 
 The single most useful tool shape is "current value + applicable
 thresholds + classification." The `/levels/{id}/timeseries` endpoint
-already does the heavy lifting of normalizing level varieties. The tool
-on top of it:
+can normalize every level variety. `cwms_get_value` with `with_status`:
 
 1. Lists location levels matching the parameter at the location, following
    every page (an incomplete listing must fail the lookup, not classify)
-2. Converts each to a timeseries over the request window
-3. Fetches the value timeseries over the same window
-4. Checks that both sides report the same unit, and leaves a threshold
+2. Reads each level once in the value's own unit: constants from
+   `/levels/{id}`, seasonal ones from `/levels/{id}/timeseries` at the value's
+   timestamp. Timeseries-backed and virtual levels are left unresolved, and
+   no level is read when the value has no unit
+3. Checks that both sides report the same unit, and leaves a threshold
    unresolved when they do not
-5. Returns a joined response with the value, threshold bands, and a
-   classification label
+4. Returns the value, the thresholds, and a classification label
 
 ### 10.4 Publisher-aware search
 

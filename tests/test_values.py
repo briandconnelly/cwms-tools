@@ -1439,7 +1439,7 @@ def test_utc_rollup_output_unchanged(configured) -> None:
 
 
 def test_raw_history_has_no_bucket_offset(configured) -> None:
-    pts = [(datetime(2026, 5, 17, 6, tzinfo=UTC), 1.0)]
+    pts = [(datetime(2026, 5, 17, 9, tzinfo=UTC), 1.0)]
     payload = _history(
         points=pts,
         begin=datetime(2026, 5, 17, tzinfo=PST),

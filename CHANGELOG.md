@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   threshold is unresolved (#280).
 - A `/timeseries` row that is malformed or has an unreadable timestamp is an `upstream_error` instead of a
   silently dropped point (#280). So is a history response that holds fewer rows than it
-  reports (#278).
+  reports, or points from outside the requested window (#278).
 - The `window_hours` error names a history command that exists, with its real arguments,
   on both surfaces (#282).
 - A seasonal threshold is reported as unresolved when CDA omits the observation's

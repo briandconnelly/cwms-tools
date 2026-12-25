@@ -77,8 +77,10 @@ the points returned. When you follow `next_begin`, use the first response's summ
 
 ### Limits on history windows
 
-A `value history` or `cwms_get_history` call never returns a partial summary. A window
-that is too large fails with `usage_error` (exit code 2) instead:
+A `value history` or `cwms_get_history` call checks the points it received against the
+count CDA reports, and fails rather than return a partial summary. (A server that reports
+neither a count nor a next page is assumed to have sent everything. The public CDA reports
+a count.) A window that is too large fails with `usage_error` (exit code 2):
 
 | Limit | Applies to | What to do |
 | --- | --- | --- |
@@ -102,7 +104,8 @@ read. `status_class` is then `unknown`. `level_lookup_status` is:
 
 - `partial` if some other threshold could be compared;
 - `lookup_failed` if none could, and at least one threshold read failed upstream;
-- `unresolved` if none could, and no read failed.
+- `unresolved` if none could, no read failed, and at least one has reason `unit_mismatch`;
+- `no_levels` if none could for other reasons, such as levels that carry no number.
 
 ## MCP
 

@@ -56,6 +56,7 @@ def configured(tmp_path, monkeypatch: pytest.MonkeyPatch):
         (3, 3, False),
         ("unknown", "Unknown", False),
         ("none", "none", False),
+        ("N/A", "N/A", False),
     ],
 )
 def test_same_unit(a: Any, b: Any, same: bool) -> None:
