@@ -1079,7 +1079,7 @@ def describe_place(
         "location": location,
         "project": project_resp.get("project_metadata"),
         "partial": project_resp.get("partial", False),
-        # A new list: the project response is cached, so never mutate its own.
+        # A new list: the project response may be shared by the cache, so never mutate it.
         "partial_reasons": list(project_resp.get("partial_reasons", [])),
         "parameters": sorted(param_counts.keys()),
         "parameter_count": len(param_counts),

@@ -10,7 +10,7 @@ import pytest
 import responses
 
 from cwms_tools.core import catalog, locations, offices, pagination, places, projects, session
-from cwms_tools.core.cache import Cache, set_cache
+from cwms_tools.core.cache import Cache, build_cache_key, get_cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.geo import BBox
 
@@ -226,7 +226,7 @@ def test_describe_place_falls_back_when_location_is_not_a_project(configured, mo
 
 
 def test_describe_place_falls_back_when_project_lookup_is_other_4xx(configured, mocked) -> None:
-    """Any 4xx that isn't 404 becomes a `project_lookup_4xx` partial. Surfaces
+    """A 4xx other than 404, 408 and 429 becomes a `project_lookup_4xx` partial. Surfaces
     the upstream status so the agent can decide whether to dig further."""
     mocked.add(
         responses.GET,
@@ -322,6 +322,59 @@ def test_project_empty_body_degrades_to_partial_and_is_not_cached(
     assert second["project_metadata"] == PROJECT_PAYLOAD
     assert projects.get_one("SWT", "FOSS") == second
     assert _calls_to(mocked, "projects/FOSS") == 2
+
+
+@pytest.mark.parametrize("status", [408, 429])
+def test_project_transient_4xx_degrades_to_partial_and_is_not_cached(
+    configured, mocked, status
+) -> None:
+    """#291: a rate limit or request timeout says nothing about the place."""
+    mocked.add(responses.GET, f"{API_ROOT}locations/FOSS", json=LOCATION_SINGLE_PAYLOAD)
+    url = f"{API_ROOT}projects/FOSS"
+    mocked.add(responses.GET, url, body="slow down", status=status)
+
+    first = projects.get_one("SWT", "FOSS")
+    assert first["partial"] is True
+    assert first["partial_reasons"] == ["project_lookup_temporary"]
+    assert first["project_metadata"] is None
+    assert first["upstream_status"] == status
+    assert first["location_fallback"] == LOCATION_SINGLE_PAYLOAD
+
+    mocked.replace(responses.GET, url, json=PROJECT_PAYLOAD, status=200)
+    second = projects.get_one("SWT", "FOSS")
+    assert second["partial"] is False
+    assert second["project_metadata"] == PROJECT_PAYLOAD
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [(404, "not_a_project"), (406, "project_lookup_4xx")]
+)
+def test_project_settled_4xx_is_cached(configured, mocked, status, reason) -> None:
+    mocked.add(responses.GET, f"{API_ROOT}locations/FOSS", json=LOCATION_SINGLE_PAYLOAD)
+    mocked.add(responses.GET, f"{API_ROOT}projects/FOSS", body="no", status=status)
+    first = projects.get_one("SWT", "FOSS")
+    assert first["partial_reasons"] == [reason]
+    assert projects.get_one("SWT", "FOSS") == first
+    assert _calls_to(mocked, "projects/FOSS") == 1
+
+
+def test_project_429_cached_by_an_earlier_version_is_not_served(configured, mocked) -> None:
+    """#291: those entries outlive an upgrade in the on-disk cache."""
+    key = build_cache_key("location_catalog", "SWT", "project", "FOSS", api_root=API_ROOT)
+    get_cache().set(
+        key,
+        {
+            "project_metadata": None,
+            "location_fallback": LOCATION_SINGLE_PAYLOAD,
+            "partial": True,
+            "partial_reasons": ["project_lookup_4xx"],
+            "source_workaround": None,
+            "upstream_status": 429,
+        },
+        ttl=3600,
+    )
+    mocked.add(responses.GET, f"{API_ROOT}projects/FOSS", json=PROJECT_PAYLOAD)
+    assert projects.get_one("SWT", "FOSS")["project_metadata"] == PROJECT_PAYLOAD
 
 
 def test_describe_place_reports_empty_project_body_as_partial(configured, mocked) -> None:

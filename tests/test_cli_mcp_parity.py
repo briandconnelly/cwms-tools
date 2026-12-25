@@ -745,6 +745,27 @@ def test_publishers_cold_cache_repair_parity_real_producer(detail: str, configur
 
 
 @pytest.mark.parametrize("detail", ["summary", "full"])
+def test_describe_place_rate_limited_project_parity_real_producer(detail: str, configured) -> None:
+    """#291: both surfaces report the temporary failure and keep the location."""
+    location = {"office-id": "SWT", "name": "FOSS", "public-name": "Foss Lake"}
+    catalog_body = {"entries": [{"office": "SWT", "name": "FOSS.Elev.Inst.1Hour.0.Ccp-Rev"}]}
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        mocked.add(responses.GET, f"{API_ROOT}locations/FOSS", json=location)
+        mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json=catalog_body)
+        mocked.add(responses.GET, f"{API_ROOT}offices", json=[])
+        mocked.add(responses.GET, f"{API_ROOT}projects/FOSS", body="slow down", status=429)
+        cli_data = _cli_data(DESCRIBE, ["place", "describe", "SWT/FOSS", "--detail", detail])
+        mcp_data = _mcp_data(
+            "cwms_describe_place", {"office": "SWT", "name": "FOSS", "detail": detail}
+        )
+    assert cli_data == mcp_data
+    assert cli_data["partial"] is True
+    assert cli_data["partial_reasons"] == ["project_lookup_temporary"]
+    assert cli_data["location"]["public-name"] == "Foss Lake"
+    assert cli_data["parameters"] == ["Elev"]
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
 def test_describe_place_data_at_parity(configured, monkeypatch, detail) -> None:
     raw = {
         **_producer_payload(DESCRIBE),
