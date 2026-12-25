@@ -66,6 +66,47 @@ cwms-tools --machine value history NWDM/FTPK/Elev \
   --begin <next_begin> --end 2025-12-31T23:59:59Z
 ```
 
+`next_begin` is the first instant that did not fit. Points that share a timestamp always
+arrive together, so a page can hold slightly fewer than 5,000 points. If the points at one
+timestamp do not fit on a page, or the last page cannot be split before the window end, the
+call fails with `usage_error`; use a rollup. Following `next_begin` recovers every value;
+CDA may trim null points at the edges of each window.
+
+Each response's `summary` and `value_count` cover the whole window it asked for, not just
+the points returned. When you follow `next_begin`, use the first response's summary.
+
+### Limits on history windows
+
+A `value history` or `cwms_get_history` call checks the points it received against the
+count CDA reports, and fails rather than return a partial summary. (A server that reports
+neither a count nor a next page is assumed to have sent everything. The public CDA reports
+a count.) A window that is too large fails with `usage_error` (exit code 2):
+
+| Limit | Applies to | What to do |
+| --- | --- | --- |
+| 400,000 points in the window (over 11 years of 15-minute data) | every rollup | Split the window. A rollup reads the same points, so it does not help. |
+| 5,000 non-empty buckets (208 days hourly, 13.7 years daily) | `hourly`, `daily` | Go from `hourly` to `daily`, or split the window. |
+
+### Malformed values
+
+If CDA sends a value that is not a finite number, `value history` returns that point as
+null with `malformed: true`, leaves it out of `summary` and `buckets`, and counts it in
+`malformed_count`. If the *latest* value is malformed, `value get` fails with
+`upstream_error` instead of returning an older reading, and `value profile` reports the
+error on that sensor.
+
+### Threshold units
+
+`value get --with-status` compares a value with a threshold only when both report the same
+unit. It never converts. A threshold in another or a missing unit is listed in
+`thresholds_unresolved` with reason `unit_mismatch`, and with its value and unit if it was
+read. `status_class` is then `unknown`. `level_lookup_status` is:
+
+- `partial` if some other threshold could be compared;
+- `lookup_failed` if none could, and at least one threshold read failed upstream;
+- `unresolved` if none could, no read failed, and at least one has reason `unit_mismatch`;
+- `no_levels` if none could for other reasons, such as levels that carry no number.
+
 ## MCP
 
 ### Transports and protocol versions

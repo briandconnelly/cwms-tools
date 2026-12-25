@@ -678,6 +678,7 @@ if you don't know about it.
 | Catalog `like` limited to 512 bytes | `/catalog/TIMESERIES` answers a `like` pattern longer than 512 bytes (raw, before URL encoding) with `500 {"message":"Database Error"}`. Measured 2026-10-13 in SAM and SWT: 512 passes, 513 fails, with or without `include-extents`, whatever the number of alternatives. This matches Oracle's `REGEXP_LIKE` pattern limit. The 500 repeats on every retry, so split a long `^(a\|b\|...)\.` alternation into several requests. |
 | Match-everything regexes rejected | The catalog endpoint refuses `.`, `.*`, `.+`. Use a single common letter as a permissive probe. |
 | Catalog paging loses rows | Measured 2026-12-24 on CDA 2026.09.22-c. Following `next-page` on `/catalog/LOCATIONS` skips and repeats rows, and later pages ignore the office filter: NWDM at `page-size=5000` returned 34788 rows (12709 distinct, 213 from another office, 4 missing) where one page held 12500. `/catalog/TIMESERIES` skips rows too (MVS at 1500 per page: 4004 of 4077). Request a `page-size` large enough for one page (100000 was accepted) and distrust any result carrying `next-page`. `total` can exceed a complete single page by a few rows (NWDM 12501 vs 12500, SAW 1093 vs 1090), so it is not an exact completeness check. |
+| Window bounds lose fractions of a second | `/timeseries` truncates `begin` and `end` to whole seconds. Measured 2026-12-24 on 15-minute series in SWT, MVS and LRN: `begin=03:00:00.999` still returned the 03:00:00 row, and `begin=03:00:01` did not. Ask for whole seconds and filter to the exact window. |
 | Cursors are session-bound | If the catalog snapshot shifts mid-pagination, the cursor returns `NOT_FOUND`. Re-issue the query without the cursor. |
 | Forecast value location | `spec.timeSeriesIds` is a *list* of ts_ids holding the forecast values. The instance may also carry a binary `fileData` attachment. Either or both. |
 | Forecast `name` ambiguity | The `name` query param means *spec id* in some endpoints, *instance id* in others. Always include `office` + at least one disambiguator. |
@@ -708,7 +709,9 @@ Conceptual queries:
 3. **Find the publisher for X at this location.** Enumerate
    timeseries; pick the one matching parameter X with the most
    trusted publisher (`Best-*` over `Raw-*`, `*-REV` over `*-RAW`).
-4. **Fetch the latest value.** Read the most recent point.
+4. **Fetch the latest value.** Read the most recent point. A series can
+   hold computed or forecast values (§4.5); neither the parameter nor the
+   publisher rank proves it is observed.
 5. *(Ideally)* Pull associated location levels and add context.
 
 Naïve round-trips: 4–5. With a well-designed tool: 1.
@@ -740,7 +743,8 @@ virtual levels don't need client-side branching:
    (e.g. "above top of conservation pool", "below action stage").
 
 *Caveat:* pass a real unit such as `ft`, not `EN`, to that endpoint
-(see §8).
+(see §8), and compare only when the observation and the level both report
+the same unit. A threshold that cannot be compared leaves the status unknown.
 
 ### 9.4 "What's the forecast?"
 
@@ -824,15 +828,17 @@ immediately knows which carry data."
 
 The single most useful tool shape is "current value + applicable
 thresholds + classification." The `/levels/{id}/timeseries` endpoint
-already does the heavy lifting of normalizing level varieties; what's
-missing is a tool that:
+can normalize every level variety. `cwms_get_value` with `with_status`:
 
 1. Lists location levels matching the parameter at the location, following
    every page (an incomplete listing must fail the lookup, not classify)
-2. Converts each to a timeseries over the request window
-3. Fetches the observation timeseries over the same window
-4. Returns a joined response with observation, threshold bands, and a
-   classification label
+2. Reads each level once in the value's own unit: constants from
+   `/levels/{id}`, seasonal ones from `/levels/{id}/timeseries` at the value's
+   timestamp. Timeseries-backed and virtual levels are left unresolved, and
+   no level is read when the value has no unit
+3. Checks that both sides report the same unit, and leaves a threshold
+   unresolved when they do not
+4. Returns the value, the thresholds, and a classification label
 
 ### 10.4 Publisher-aware search
 

@@ -134,7 +134,7 @@ for _codes in TOOL_ERROR_CODES.values():
 
 #: Per-tool latency class (local | cached | network | slow). `slow` flags paths
 #: that routinely exceed ~1s: the levels-classified value path and the
-#: potentially 300k-point history pull. `cwms_get_value` is `network` for the
+#: potentially 400k-point history pull. `cwms_get_value` is `network` for the
 #: default fast path; its `--with-status` path (big offices often hit the
 #: 8 s cap) is documented in the tool description and `level_lookup_status`.
 TOOL_LATENCY: dict[str, str] = {
@@ -226,7 +226,8 @@ def capability_contract_payload() -> dict[str, Any]:
         ),
         "does_not": [
             "Write, store, or delete any CWMS data.",
-            "Retrieve forecasts.",
+            "Read the CDA forecast endpoints (specs, instances).",
+            "Verify that a selected timeseries is observed data (see data_provenance).",
             "Serve USGS, NOAA, or any non-CWMS data sources.",
             "Decode DSS or XML forecast file attachments.",
             "Pre-warm caches or scan the catalog in the background.",
@@ -260,8 +261,16 @@ def capability_contract_payload() -> dict[str, Any]:
                 "cwms_get_value | cwms_get_history",
             ],
             "one_shot": "cwms_get_value",
-            "not_available": "Forecasts (see does_not).",
+            "not_available": "Forecast endpoints and attachments (see does_not, data_provenance).",
         },
+        "data_provenance": (
+            "cwms_get_value, cwms_get_history and cwms_get_profile read an ordinary "
+            "timeseries chosen by parameter and publisher rank. CWMS can store "
+            "computed or forecast values in such a series, and its provenance is not "
+            "verified here: check the returned ts_id (its type and version segments) "
+            "and publisher before calling a value observed. On cwms_get_profile, "
+            "ts_id needs detail=full."
+        ),
         # Latency class is agent-selection guidance same as description/error
         # codes: a tool moving from cached/local to network/slow changes
         # whether an agent should call it eagerly, so it must move the
@@ -296,7 +305,11 @@ def capability_contract_payload() -> dict[str, Any]:
                 "With `with_status`, `partial` means some applicable levels did not "
                 "resolve: `status_class` is `unknown` (never a reassuring class from "
                 "incomplete data), `thresholds_active` keeps the resolved ones and "
-                "`thresholds_unresolved` lists `{level_id, reason}` for the rest. "
+                "`thresholds_unresolved` lists `{level_id, reason}` for the rest, with "
+                "`value`/`unit` when a level was read but not comparable. "
+                "`unresolved`: levels apply but none could be compared, because "
+                "a unit is missing or differs from the value's (reason `unit_mismatch`; "
+                "units are never converted). "
                 "`no_levels`: the listing succeeded, nothing resolved and no read failed "
                 "upstream; retrying will not change it. `lookup_failed`: the listing "
                 "failed or was incomplete (never cached; unlike `partial`, no level was "
@@ -332,8 +345,10 @@ def capability_contract_payload() -> dict[str, Any]:
         "response_shape": (
             "Optional fields are omitted from responses instead of being sent "
             "as null; treat a missing key as null. Exception: `value` and "
-            "`timestamp` on observations are sent as explicit nulls because "
-            "null there means 'no observation in the window'."
+            "`timestamp` on value, history and profile readings are sent as explicit "
+            "nulls. A null `value` means no value, unless the same reading has "
+            "`malformed: true` (history: the upstream value was not a finite number) or "
+            "`error` (profile: that sensor could not be read)."
         ),
         "deprecations": [],
         "deprecation_policy": (

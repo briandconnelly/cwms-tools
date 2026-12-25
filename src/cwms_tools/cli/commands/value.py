@@ -33,9 +33,10 @@ from cwms_tools.core.offices import nw_rollup_target
 app = typer.Typer(
     name="value",
     help=(
-        "Read CWMS observations: the latest value (fast value-only by default) "
-        "and a windowed history. Use `--with-status` on `get` to classify "
-        "against applicable thresholds."
+        "Read CWMS timeseries: the latest value (fast value-only by default) "
+        "and a windowed history. The series is chosen by publisher rank; whether it is "
+        "observed, computed or forecast is not verified (check `ts_id` and `publisher`). "
+        "Use `--with-status` on `get` to classify against applicable thresholds."
     ),
     no_args_is_help=True,
 )
@@ -92,19 +93,20 @@ def get(
         typer.Option(
             "--with-status/--no-status",
             help=(
-                "Classify the observation against the applicable CWMS Location "
+                "Classify the value against the applicable CWMS Location "
                 "Levels. OFF by default. The lookup is a paged /levels listing (every "
                 "page is read) plus one read per level (observed ~1.5 s on SWT/FOSS; large offices "
                 "often hit the 8 s budget): on timeout "
                 "the value is still returned with "
                 "`level_lookup_status: 'timed_out'` and no thresholds. When ON "
                 "the response carries `status_class` plus `level_lookup_status` "
-                "(computed, partial, timed_out, no_levels or lookup_failed). "
+                "(computed, partial, unresolved, timed_out, no_levels or lookup_failed). "
                 "`partial` means some applicable levels did not resolve: "
                 "`status_class` is then `unknown`, `thresholds_active` holds the "
                 "resolved ones and `thresholds_unresolved` names the rest with a "
-                "reason. `no_levels`: nothing resolved and no upstream failure (a retry will not "
-                "change it); `lookup_failed`: the upstream lookup failed (a retry may "
+                "reason. `unresolved`: levels exist but none is in the value's unit (never "
+                "converted). `no_levels`: nothing resolved and no upstream failure (a retry "
+                "will not change it); `lookup_failed`: the upstream lookup failed (a retry may "
                 "help when `level_lookup_temporary` is true). An incomplete listing "
                 "(a failed later page, bad cursor or total) is `lookup_failed`, never "
                 "`computed`, and is not "
@@ -120,7 +122,7 @@ def get(
         ),
     ] = Detail.SUMMARY,
 ) -> None:
-    """Get the latest observation for one or more place/parameters.
+    """Get the latest value for one or more place/parameters.
 
     Default path is value-only and fast. Pass `--with-status` to also
     classify against applicable thresholds (adds a lookup; big offices often hit the
@@ -279,8 +281,9 @@ def history(
                 "5,000 — see `truncated`; 30 days of 15-minute data is ~2,900 "
                 "points, ~220 KB). For windows longer than about two days use "
                 "'hourly'/'daily', which return per-bucket min/max/mean/count "
-                "(buckets aligned to --begin's UTC offset; see `bucket_offset`) "
-                "and are not subject to that cap. The `summary` "
+                "(buckets aligned to --begin's UTC offset; see `bucket_offset`), "
+                "at most 5,000 buckets. A window over 400,000 points is refused under "
+                "any rollup. The `summary` "
                 "key is always present regardless of rollup (null only when the "
                 "window has no numeric observations)."
             ),
@@ -300,8 +303,11 @@ def history(
     response cap (5,000 points under `--rollup raw`) trims `values`; continue
     via `next_begin` until `truncated` is false. `summary` still covers the
     full window. For trend questions, read `summary` or pass
-    `--rollup hourly|daily` for a compact per-bucket view of the full window
-    in one call.
+    `--rollup hourly|daily` for a compact per-bucket view of the full window.
+    Points sharing a timestamp are never split across responses.
+
+    A window over 400,000 points, or needing over 5,000 buckets, exits 2 with
+    `usage_error` and no partial result: split it, or go from hourly to daily.
     """
     office, name, parameter = _parse_id(id_spec)
     try:

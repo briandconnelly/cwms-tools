@@ -51,7 +51,9 @@ $ cwms-tools --json value get NWDM/FTPK/Elev
 - **Explains CWMS:** serves a bundled orientation guide so agents can learn the
   data model as they go.
 
-It does not provide forecasts or write data.
+It does not read CWMS forecast endpoints or write data. Values come from an ordinary CWMS
+timeseries chosen by parameter and publisher; the tools do not verify whether that series is
+observed, computed or forecast, so check the `ts_id` and `publisher` in the response.
 
 ## Use with an AI agent (MCP)
 
@@ -95,8 +97,8 @@ The server exposes task-level tools:
 | `cwms_search_places` | Resolve a place name to ranked locations. |
 | `cwms_describe_place` | Location, project, parameter and publisher details in one call. |
 | `cwms_list_parameters` | Parameters published at a location, grouped by publisher. |
-| `cwms_get_value` | The latest observation, optionally with threshold status. |
-| `cwms_get_history` | Observations across a bounded time window. |
+| `cwms_get_value` | The latest value, optionally with threshold status. |
+| `cwms_get_history` | Values across a bounded time window. |
 | `cwms_browse_region` | One office's locations, filtered by state, bounding box or kind. |
 | `cwms_publishers_for_parameter` | Publishers reporting a parameter across offices. |
 | `cwms_get_overview_section` | Sections of the bundled CWMS orientation guide. |

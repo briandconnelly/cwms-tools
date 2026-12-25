@@ -395,7 +395,7 @@ def _commands() -> list[dict[str, Any]]:
                 "timeout the "
                 "value is still returned). Pass --with-status to opt in; the "
                 "response always carries `level_lookup_status` so callers can distinguish "
-                "skipped/computed/partial/timed_out/no_levels/lookup_failed; "
+                "skipped/computed/partial/unresolved/timed_out/no_levels/lookup_failed; "
                 "`partial` (individual levels unresolved) forces status_class `unknown` and lists "
                 "`thresholds_unresolved`; an incomplete /levels listing is `lookup_failed`."
             ),
@@ -445,7 +445,8 @@ def _commands() -> list[dict[str, Any]]:
                         "'raw' returns every point (server-side 5,000-point cap; "
                         "30 days of 15-minute data is ~2,900 points). For windows "
                         "longer than about two days use 'hourly'/'daily': per-bucket "
-                        "min/max/mean/count, not subject to that cap. `summary` is "
+                        "min/max/mean/count, at most 5,000 buckets. A window over 400,000 "
+                        "points, or too many buckets, is `usage_error`. `summary` is "
                         "always present regardless of rollup."
                     ),
                 ),

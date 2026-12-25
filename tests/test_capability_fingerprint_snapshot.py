@@ -42,6 +42,8 @@ from cwms_tools.mcp.resources import (
 )
 from cwms_tools.mcp.tools import _source
 
+runner = CliRunner()
+
 
 def test_fingerprint_shape() -> None:
     digest = fingerprint.compute(
@@ -482,3 +484,37 @@ def test_office_guidance_is_a_fingerprint_input() -> None:
         tools={}, resources=[], office_guidance={"region_hints": [{"office": "SWT"}]}
     )
     assert base != changed
+
+
+def _provenance_surfaces() -> dict[str, str]:
+    """Every place that must carry the provenance caveat on its own: a client that
+    cannot browse resources sees only the instructions and tool descriptions (#281)."""
+    contract = capability_contract_payload()
+    tools = tool_definitions()
+    return {
+        "instructions": server_instructions(),
+        "capabilities": contract["data_provenance"],
+        "get_value": json.dumps(tools["cwms_get_value"]),
+        "get_history": json.dumps(tools["cwms_get_history"]),
+        "get_profile": json.dumps(tools["cwms_get_profile"]),
+        "cli_value": runner.invoke(app, ["value", "--help"]).stdout,
+    }
+
+
+@pytest.mark.parametrize(
+    "surface",
+    ["instructions", "capabilities", "get_value", "get_history", "get_profile", "cli_value"],
+)
+def test_no_surface_vouches_for_observed_provenance(surface) -> None:
+    text = " ".join(_provenance_surfaces()[surface].split()).lower()
+    assert "not verified" in text
+    assert "forecast" in text
+    assert "publisher" in text
+
+
+def test_forecast_endpoints_are_distinguished_from_series_provenance() -> None:
+    contract = capability_contract_payload()
+    assert any("forecast endpoints" in item for item in contract["does_not"])
+    assert not any(item == "Retrieve forecasts." for item in contract["does_not"])
+    assert "data_provenance" in contract["first_call"]["not_available"]
+    assert "reads observations" not in server_instructions()
