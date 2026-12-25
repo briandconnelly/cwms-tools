@@ -501,11 +501,16 @@ def get_history(
     bucket_tz = _bucket_timezone(begin) if rollup != "raw" else None
     tsid = timeseries.require_canonical_ts_id(office, location, parameter)
     parts = publishers.parse_ts_id(tsid)
+    asked_begin, asked_end = _whole_seconds(begin, end)
     series = timeseries.fetch_window(
-        tsid, office=office, begin=begin, end=end, unit=unit, max_points=MAX_HISTORY_POINTS
+        tsid,
+        office=office,
+        begin=asked_begin,
+        end=asked_end,
+        unit=unit,
+        max_points=MAX_HISTORY_POINTS,
     )
-    values = series["values"]
-    _require_points_in_window(values, begin=begin, end=end)
+    values = _points_in_window(series["values"], begin=begin, end=end)
     response: dict[str, Any] = {
         "ts_id": tsid,
         "office_id": office,
@@ -628,34 +633,43 @@ def _cap_raw_points(
         )
     first_left = _parse_point_timestamp(ordered[cut])
     assert first_left is not None  # every timestamp parsed, checked above
-    if not begin < first_left < end:
-        raise _outside_window_error()
     return ordered[:cut], first_left.isoformat().replace("+00:00", "Z")
 
 
-def _require_points_in_window(
-    values: list[dict[str, Any]], *, begin: datetime, end: datetime
-) -> None:
-    """Raise if upstream returned a point outside the window it was asked for.
+def _whole_seconds(begin: datetime, end: datetime) -> tuple[datetime, datetime]:
+    """The smallest whole-second window that covers `[begin, end]`.
 
-    It would be summarized as part of the window and could yield a `next_begin` outside
-    it. One second of slack allows for a server that drops fractions of a second.
+    CDA drops the fraction of both bounds (measured 2026-12-24): a window beginning at
+    03:00:00.5 returns the 03:00:00 point, and one ending at 04:00:00.5 stops at 04:00:00.
     """
-    slack = timedelta(seconds=1)
+    ceiling = end if not end.microsecond else end.replace(microsecond=0) + timedelta(seconds=1)
+    return begin.replace(microsecond=0), ceiling
+
+
+def _points_in_window(
+    values: list[dict[str, Any]], *, begin: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """The points inside the exact, inclusive window; raises for any nobody asked for.
+
+    `_whole_seconds` asks for up to a second too much at each end. Keeping those points
+    would summarize data outside the window and repeat points after a fractional
+    `next_begin`. A point beyond even that means the server ignored the bounds.
+    """
+    first, last = _whole_seconds(begin, end)
+    kept = []
     for point in values:
         at = _parse_point_timestamp(point)
-        if at is not None and not begin - slack <= at <= end + slack:
-            raise _outside_window_error()
-
-
-def _outside_window_error() -> CwmsToolsError:
-    return CwmsToolsError.of(
-        ErrorCode.UPSTREAM_ERROR,
-        "Upstream returned points from outside the requested window.",
-        reason="Retry. If it fails again, the server does not honor the window bounds.",
-        endpoints_called=["/timeseries"],
-        temporary=True,
-    )
+        if at is not None and not first <= at <= last:
+            raise CwmsToolsError.of(
+                ErrorCode.UPSTREAM_ERROR,
+                "Upstream returned points from outside the requested window.",
+                reason="Retry. If it fails again, the server does not honor the window bounds.",
+                endpoints_called=["/timeseries"],
+                temporary=True,
+            )
+        if at is None or begin <= at <= end:
+            kept.append(point)
+    return kept
 
 
 def _daily_rollup_intent(begin: datetime, end: datetime) -> RepairIntent | None:

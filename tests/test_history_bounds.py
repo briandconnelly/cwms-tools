@@ -1,7 +1,8 @@
 """#278/#279: a history read is bounded, complete or refused, and pages never split a tie.
 
 `FakeCda` answers `/timeseries` the way the public CDA does (checked live 2026-12-24): an
-inclusive window, `total` on every page, and `next-page` when rows remain.
+inclusive window whose bounds lose their fraction of a second, `total` on
+every page, and `next-page` when rows remain.
 """
 
 from __future__ import annotations
@@ -62,7 +63,10 @@ class FakeCda:
     def __call__(self, request) -> tuple[int, dict[str, str], str]:
         query = {k: v[0] for k, v in parse_qs(urlsplit(request.url).query).items()}
         self.requests.append(query)
-        low, high = (datetime.fromisoformat(query[k]).timestamp() * 1000 for k in ("begin", "end"))
+        low, high = (
+            datetime.fromisoformat(query[k]).replace(microsecond=0).timestamp() * 1000
+            for k in ("begin", "end")
+        )
         window = [r for r in self.rows if low <= r[0] <= high]
         page = window[: int(query["page-size"])]
         body = series_body(page, total=len(window))
@@ -356,16 +360,25 @@ def test_points_outside_the_window_are_never_summarized(detail, rollup, minutes)
     assert out["error"]["code"] == "upstream_error"
 
 
-def test_a_continuation_must_fall_inside_the_window(monkeypatch) -> None:
-    """The window check has a second of slack; the continuation itself has none."""
-    _limits(monkeypatch, raw=2)
-    end = T0 + MINUTE
-    late = [end + timedelta(milliseconds=ms) for ms in (100, 200)]
-    points = [{"timestamp": iso(t), "value": 1.0} for t in (T0, *late)]
-    values._require_points_in_window(points, begin=T0, end=end)
-    with pytest.raises(CwmsToolsError) as exc:
-        values._cap_raw_points(points, begin=T0, end=end)
-    assert exc.value.envelope.code is ErrorCode.UPSTREAM_ERROR
+@DETAILS
+@ROLLUPS
+def test_fractional_bounds_are_exact_although_cda_drops_the_fraction(detail, rollup) -> None:
+    times = [T0 + timedelta(milliseconds=ms) for ms in (0, 500, 1000, 1500, 2000)]
+    with FakeCda(times):
+        out = read_history(detail, iso(times[1]), iso(times[3]), rollup)
+    summary = out["summary"]
+    assert (out["value_count"], summary["first"], summary["last"]) == (3, 1.0, 3.0)
+
+
+@DETAILS
+def test_following_a_fractional_continuation_repeats_nothing(monkeypatch, detail) -> None:
+    """The next page asks for the whole second again; delivered points must not return."""
+    _limits(monkeypatch, raw=3)
+    times = [T0 + timedelta(milliseconds=100 * i) for i in range(10)]
+    with FakeCda(times):
+        seen, pages = _follow(detail, iso(T0), iso(T0 + MINUTE))
+    assert seen == [float(i) for i in range(10)]
+    assert len(pages) == 4
 
 
 def test_no_daily_retry_for_an_offset_a_rollup_rejects(monkeypatch) -> None:
