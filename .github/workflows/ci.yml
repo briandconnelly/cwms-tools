@@ -108,14 +108,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v4
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
 
   # Single stable required-status-check context for the branch ruleset. The test
   # matrix produces dynamic check names and the tag-only jobs never run on PRs,
   # so neither can be a required check; this aggregate gate can.
   ci-success:
     name: CI success
-    needs: [test, build]
+    needs: [test, build, dependency-review]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -123,9 +123,16 @@ jobs:
         env:
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
         run: |
           if [ "$TEST_RESULT" != "success" ] || [ "$BUILD_RESULT" != "success" ]; then
             echo "required jobs failed: test=$TEST_RESULT build=$BUILD_RESULT"
+            exit 1
+          fi
+          # Dependency review runs only on PRs; on pushes and tags it is skipped.
+          if [ "$DEPENDENCY_REVIEW_RESULT" != "success" ] &&
+            ! { [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ "$DEPENDENCY_REVIEW_RESULT" = "skipped" ]; }; then
+            echo "dependency review failed: $DEPENDENCY_REVIEW_RESULT"
             exit 1
           fi
 
