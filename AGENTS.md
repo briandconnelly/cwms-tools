@@ -56,6 +56,8 @@ CLI batch envelope).
 
 ## Pull requests & review
 
+- When reviewing a change, follow [`REVIEW.md`](REVIEW.md): severity, evidence, what to
+  check and what to skip.
 - Open a PR into `main`; let CI run. The `CI success` check is the required gate.
 - This is a single-maintainer repo (solo profile): there is no second human reviewer,
   so required PR reviews are set to 0. Merge protection is carried by the actor-independent
