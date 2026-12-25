@@ -627,6 +627,11 @@ Audit prompt: Can an agent monitor, cancel, and recover a long-running operation
 
 - `[8.detail-row-count]` **Detail toggles change field density, never row count.** A result that scales with a requested window or range needs its own default bound, independent of the detail level: a server-side cap with `truncated: true` and a hint naming a callable narrowing or aggregation parameter, or an aggregate default whose explicit raw mode is itself bounded or paginated.
 
+- `[8.follow-on-ids]` **Concise responses keep the identifiers follow-on calls take.** A concise default cuts density, not addressability: each item keeps every identifier that another call on this server takes as an argument to act on that item — the id a reply, update, fetch, or delete tool requires — unless the caller supplied that value in this request.
+  A display label does not stand in for it: a `channel` of `#deploys` does not satisfy a tool whose schema takes `channel_id`.
+  Dropping it sends the agent back for a detail-mode fetch or a lookup call only to recover an id the server already held, which costs more than the field saved.
+  See `examples.md` ex§2.
+
 - `[8.cursor-pagination]` **Use cursor-based pagination by default.** Offset-based pagination is acceptable only when ordering is stable and the result set is small enough that pages don't shift between calls.
 
 - `[8.cursor-lifetime]` **Declare cursor lifetime and expiry recovery.** Cursors are state handles (`[1.state-handles]`): declare how long they stay valid, return a stable `cursor_expired` error with restart guidance when one lapses, and say whether a paginated walk sees a consistent snapshot or best-effort consistency — silent skips and duplicates mid-walk break agent planning.
@@ -651,6 +656,15 @@ Audit prompt: Can an agent monitor, cancel, and recover a long-running operation
 - `[8.truncation]` **Truncate explicitly with a repair hint.** `"truncated": true, "truncation_hint": "hit cap of 200; narrow with since= or query="`.
   Silent truncation breaks agent planning.
   Truncation bounds the result set; pagination continues it: `truncated` means items beyond a cap will never be returned by paging, so it is not a synonym for `has_more` — a response may legitimately carry both (more pages exist, and the set they page through is capped).
+
+- `[8.field-bounds]` **Bound any single field that can grow without limit.** Row caps, pagination, and `[8.truncation]` bound how many items come back, not how large one item is: one message body, log line, diff, or embedded document can spend the whole budget inside a single record, in detail mode as well as concise.
+  Give each such field a declared maximum in every mode, and when a value exceeds it return the bounded part with a marker on that item — `text_truncated: true` beside `text`, with the full size where it is known.
+  A silently shortened value reads as the whole value.
+  Name the callable that returns the rest: a single-item read, a ranged or chunked read (`[4.chunk-fetch-path]`), or a resource link (`[3.resource-links]`).
+  Where that callable is the same for every item, name it once in the field's `outputSchema` description, not in every response (`[8.ap-fixed-prose]`).
+  Keep the per-item marker separate from `[8.truncation]`'s `truncated`, which says the result set was capped: an agent must be able to tell a short list from a cut field.
+  Cutting a field never removes the item's identifiers (`[8.follow-on-ids]`).
+  See `examples.md` ex§2b.
 
 - `[8.identifier-roles]` **Choose identifiers by role.** Domain IDs with natural meaning can stay readable; state handles use opaque stable IDs with labels or summaries; security-sensitive references are opaque and never leak structure.
 
