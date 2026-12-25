@@ -405,20 +405,24 @@ _DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def parse_rfc3339(value: str, *, field: str) -> datetime:
-    """Parse a surface timestamp argument; reject garbage and timezone-less input (#167)."""
+    """Parse a surface timestamp argument; reject garbage and timezone-less input (#167).
+
+    Text that does not parse could be anything, so the error omits it, along with
+    the parser's own message, which quotes it (#285). A naive timestamp did parse
+    and is echoed.
+    """
     text = value.strip()
     if text[-1:] in ("z", "Z"):  # RFC3339 s5.6 allows lowercase t/z
         text = text[:-1] + "+00:00"
     try:
         parsed = datetime.fromisoformat(text.replace("t", "T", 1))
-    except ValueError as exc:
+    except ValueError:
         raise CwmsToolsError.of(
             ErrorCode.INVALID_FIELD,
-            f"Could not parse {field} as RFC3339: {exc}",
+            f"Could not parse {field} as RFC3339.",
             field=field,
-            value=value,
             reason=_TZ_HINT,
-        ) from exc
+        ) from None
     if parsed.tzinfo is None:
         if _DATE_ONLY.fullmatch(text):
             fix = f"A full date-time with timezone is required, e.g. {text}T00:00:00Z."
@@ -491,9 +495,8 @@ def get_history(
     if rollup not in ROLLUP_MODES:
         raise CwmsToolsError.of(
             ErrorCode.USAGE_ERROR,
-            f"Unknown rollup {rollup!r}.",
+            "Unknown rollup.",
             field="rollup",
-            value=rollup,
             reason=f"Use one of: {', '.join(ROLLUP_MODES)}.",
         )
     office = offices.require_known_office(office)

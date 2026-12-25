@@ -11,16 +11,22 @@ in `cwms_tools.mcp.tools`; the discovery resources and the
 
 from __future__ import annotations
 
+import math
+import re
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import fastmcp
 from fastmcp import FastMCP
-from fastmcp.exceptions import McpError
+from fastmcp.exceptions import McpError, ValidationError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from pydantic import BaseModel, ConfigDict
+from pydantic import ValidationError as PydanticValidationError
 
 if TYPE_CHECKING:
-    from mcp.types import ReadResourceRequestParams
+    from collections.abc import Iterable
+
+    from fastmcp.tools.base import ToolResult
+    from mcp.types import CallToolRequestParams, ReadResourceRequestParams
 
 from cwms_tools import ISSUES_URL
 from cwms_tools import __version__ as PKG_VERSION
@@ -28,7 +34,13 @@ from cwms_tools.core import deadline, overview
 from cwms_tools.core._compact import CompactDumpMixin
 from cwms_tools.core.concurrency import run_sync
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
-from cwms_tools.core.models import Detail, ErrorRef, OfficesResponse, SourceMeta
+from cwms_tools.core.models import (
+    Detail,
+    ErrorRef,
+    OfficesResponse,
+    SourceMeta,
+    SuccessResponse,
+)
 from cwms_tools.mcp.contract import canonical_fingerprint
 from cwms_tools.mcp.output_schema import iserror_output_schema
 from cwms_tools.mcp.resources import (
@@ -42,6 +54,7 @@ from cwms_tools.mcp.resources import (
 )
 from cwms_tools.mcp.tools import (
     error_ref,
+    error_result,
     iserror_aware,
     register_place_tools,
     register_publisher_tools,
@@ -96,7 +109,7 @@ class OverviewChunkRef(BaseModel):
     has_more: bool
 
 
-class OverviewSectionResponse(BaseModel):
+class OverviewSectionResponse(SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     section_id: str
@@ -121,7 +134,7 @@ class OverviewIndexEntry(CompactDumpMixin, BaseModel):
     chunk_count: int
 
 
-class OverviewIndexResponse(CompactDumpMixin, BaseModel):
+class OverviewIndexResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     document_sha256: str
@@ -232,6 +245,85 @@ class _ResourceMissUri(Middleware):
             raise
 
 
+#: What an argument name looks like. Anything else sent as one may be misplaced
+#: input, so it is described rather than echoed.
+_PLAIN_ARGUMENT_NAME = re.compile(r"[A-Za-z_]{1,40}")
+
+
+def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> CwmsToolsError:
+    """`invalid_field` for a call whose arguments do not fit the tool's schema (#285).
+
+    `details` describes the first problem and `message` names every one. Received
+    text is never repeated, only numbers: text that failed validation could be
+    anything, a misplaced secret included.
+    """
+    expected_names = ", ".join(valid)
+    names_hint = (
+        f"Valid arguments: {expected_names}." if expected_names else "This tool takes no arguments."
+    )
+    # One group per argument: a union argument reports an error for each branch.
+    by_name: dict[Any, list[Any]] = {}
+    for error in exc.errors(include_url=False):
+        by_name.setdefault(error["loc"][0] if error["loc"] else None, []).append(error)
+    problems: list[str] = []
+    first: dict[str, Any] = {}
+    for name, errors in by_name.items():
+        # The branch that got furthest into the input is the one the caller meant.
+        depth = max(len(e["loc"]) for e in errors)
+        errors = [e for e in errors if len(e["loc"]) == depth]  # noqa: PLW2901
+        error = errors[0]
+        field = name if isinstance(name, str) else None
+        value = None
+        if error["type"] == "unexpected_keyword_argument":
+            if field is not None and not _PLAIN_ARGUMENT_NAME.fullmatch(field):
+                field = None
+            problem = f"`{field}` is not an argument" if field else "an argument name is unknown"
+            reason = names_hint
+        elif error["type"] == "missing_argument":
+            problem = f"`{field}` is required"
+            reason = names_hint
+        else:
+            index = error["loc"][-1]
+            item = f"[{index}]" if depth > 1 and isinstance(index, int) else ""
+            problem = f"`{field}{item}` is not valid"
+            expected = error.get("ctx", {}).get("expected")
+            reason = (
+                f"Allowed values: {expected}."
+                if expected
+                else f"{' or '.join(dict.fromkeys(e['msg'] for e in errors))}."
+            )
+            received = error["input"]
+            if isinstance(received, int) or (
+                isinstance(received, float) and math.isfinite(received)
+            ):
+                value = received
+        problems.append(problem)
+        if not first:
+            first = {"field": field, "value": value, "reason": reason}
+    return CwmsToolsError.of(
+        ErrorCode.INVALID_FIELD, f"Invalid arguments: {'; '.join(problems)}.", **first
+    )
+
+
+class _ArgumentErrors(Middleware):
+    """Answer arguments rejected before the handler runs with the error envelope (#285)."""
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        try:
+            return await call_next(context)
+        except ValidationError as exc:
+            cause = exc.__cause__
+            if not isinstance(cause, PydanticValidationError) or context.fastmcp_context is None:
+                raise
+            tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+            valid = tool.parameters.get("properties", {}) if tool is not None else {}
+            return error_result(_argument_error(cause, valid=valid))
+
+
 def build_server() -> FastMCP:
     """Build a fresh FastMCP server with all v0.1.0 resources and tools registered.
 
@@ -242,7 +334,7 @@ def build_server() -> FastMCP:
         name=SERVER_NAME,
         instructions=INSTRUCTIONS,
         version=PKG_VERSION,
-        middleware=[_ResourceMissUri()],
+        middleware=[_ResourceMissUri(), _ArgumentErrors()],
     )
     _disable_subscriptions_listen(mcp)
 

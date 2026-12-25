@@ -83,6 +83,20 @@ class SourceMeta(CompactDumpMixin, BaseModel):
     )
 
 
+def _require_ok(schema: dict[str, Any]) -> None:
+    """Publish `ok` as required: it has a default, but every result carries it."""
+    schema["properties"]["ok"].pop("default", None)
+    schema["required"] = ["ok", *schema.get("required", [])]
+
+
+class SuccessResponse(BaseModel):
+    """Base of every tool's success model: `ok: true`, the field agents branch on (#285)."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_require_ok)
+
+    ok: Literal[True] = True
+
+
 class ErrorRef(BaseModel):
     """The in-band `{ok: false, error: {...}}` envelope returned by tool handlers.
 
@@ -274,12 +288,11 @@ class ScopeNote(CompactDumpMixin, BaseModel):
     tool: str
 
 
-class SearchPlacesResponse(CompactDumpMixin, BaseModel):
+class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_search_places`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     query: str
     office: str | list[str] | None = None
     offices_searched: list[str] = Field(default_factory=list)
@@ -363,12 +376,11 @@ class PublisherFingerprint(CompactDumpMixin, BaseModel):
     parameters: list[str]
 
 
-class DescribePlaceResponse(CompactDumpMixin, BaseModel):
+class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_describe_place`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office_id: str
     name: str
     location: dict[str, Any] = Field(
@@ -449,12 +461,11 @@ class PublisherAtPlace(CompactDumpMixin, BaseModel):
     ts_count: int
 
 
-class ListParametersResponse(CompactDumpMixin, BaseModel):
+class ListParametersResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_list_parameters`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office_id: str
     name: str
     ts_count: int
@@ -471,12 +482,11 @@ class ListParametersResponse(CompactDumpMixin, BaseModel):
     source: SourceMeta
 
 
-class BrowseRegionResponse(CompactDumpMixin, BaseModel):
+class BrowseRegionResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_browse_region`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office: str
     bbox: dict[str, float] | None = None
     state: str | None = None
@@ -604,13 +614,12 @@ class UnresolvedThreshold(CompactDumpMixin, BaseModel):
     )
 
 
-class ValueWithContextResponse(CompactDumpMixin, BaseModel):
+class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_value`."""
 
     _keep_null: ClassVar[frozenset[str]] = frozenset({"value", "timestamp"})
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     ts_id: str
     office_id: str
     location: str
@@ -692,7 +701,7 @@ class HistoryBucket(CompactDumpMixin, BaseModel):
     )
 
 
-class HistoryResponse(CompactDumpMixin, BaseModel):
+class HistoryResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_history`."""
 
     # Keep `summary` even when null so the key is always present in the response
@@ -701,7 +710,6 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
     _keep_null: ClassVar[frozenset[str]] = frozenset({"summary"})
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     ts_id: str
     office_id: str
     location: str
@@ -789,12 +797,11 @@ class ProfileSensor(CompactDumpMixin, BaseModel):
     )
 
 
-class ProfileResponse(CompactDumpMixin, BaseModel):
+class ProfileResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_profile` — a depth string read in one call."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ok: Literal[True] = True
     office_id: str
     name: str = Field(description="The parent 'string' location (e.g. GWLW_S1).")
     parameter: str
@@ -854,7 +861,7 @@ class PublishersCoverage(CompactDumpMixin, BaseModel):
     )
 
 
-class PublishersForParameterResponse(CompactDumpMixin, BaseModel):
+class PublishersForParameterResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_publishers_for_parameter`."""
 
     # `serialize_by_alias`: the one field below needs to round-trip under its
@@ -864,7 +871,6 @@ class PublishersForParameterResponse(CompactDumpMixin, BaseModel):
     # at every dump call site.
     model_config = ConfigDict(extra="forbid", serialize_by_alias=True)
 
-    ok: Literal[True] = True
     parameter: str
     publishers: list[PublisherCoverage]
     publisher_count: int
@@ -936,7 +942,7 @@ class OfficesGuidance(CompactDumpMixin, BaseModel):
     )
 
 
-class OfficesResponse(CompactDumpMixin, BaseModel):
+class OfficesResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     count: int
@@ -973,6 +979,7 @@ __all__ = [
     "SearchPlacesResponse",
     "SourceMeta",
     "StatusClass",
+    "SuccessResponse",
     "TsIdParts",
     "UnresolvedThreshold",
     "ValueWithContextResponse",

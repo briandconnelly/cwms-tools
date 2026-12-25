@@ -234,7 +234,7 @@ def test_core_get_value_rejects_sub_hour_window_without_upstream(configured) -> 
 
 
 # --------------------------------------------------------------------------
-# Wrong-typed window_hours: pinned framework behaviour (no envelope, no upstream)
+# Wrong-typed window_hours: framework error on the CLI, envelope on MCP; no upstream
 # --------------------------------------------------------------------------
 
 
@@ -252,12 +252,15 @@ def test_cli_wrong_typed_window_is_a_framework_error(configured, argv, value) ->
 @pytest.mark.parametrize(
     ("tool", "base"), [("cwms_get_value", MCP_VALUE), ("cwms_get_profile", MCP_PROFILE)]
 )
-def test_mcp_wrong_typed_window_is_a_framework_error(configured, tool, base, value) -> None:
+def test_mcp_wrong_typed_window_returns_the_envelope(configured, tool, base, value) -> None:
     server = build_server()
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
-        with pytest.raises(Exception, match="window_hours"):
-            asyncio.run(server.call_tool(tool, arguments={**base, "window_hours": value}))
+        result = asyncio.run(server.call_tool(tool, arguments={**base, "window_hours": value}))
         assert len(mocked.calls) == 0
+    assert result.is_error
+    assert result.structured_content is not None
+    err = result.structured_content["result"]["error"]
+    assert (err["code"], err["details"]["field"]) == ("invalid_field", "window_hours")
 
 
 @pytest.mark.parametrize("value", [True, "24"])

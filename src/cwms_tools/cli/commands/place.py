@@ -50,7 +50,6 @@ def _parse_office_slash_name(spec: str) -> tuple[str, str]:
                 ErrorCode.USAGE_ERROR,
                 "Expected `OFFICE/NAME` form, e.g. `NWDM/FTPK`.",
                 field="spec",
-                value=spec,
                 reason="Pass the place id as OFFICE/NAME, e.g. NWDM/FTPK.",
             )
         )

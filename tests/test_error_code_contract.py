@@ -214,6 +214,11 @@ PROVOCATIONS[("cwms_publishers_for_parameter", "invalid_field")] = (
 ARMED[("cwms_publishers_for_parameter", "invalid_field")] = _arm_directory
 
 
+# Any argument these tools do not take (#285).
+for _tool in ("cwms_get_overview_section", "cwms_list_offices"):
+    PROVOCATIONS[(_tool, "invalid_field")] = ({"nope": 1}, None)
+
+
 #: Advertised codes that upstream mocks cannot provoke: `cwms_list_offices` degrades to a
 #: fallback slice on any fetch failure, so only the per-call deadline (an executor queue
 #: past its budget) produces `upstream_error`. Covered in tests/test_upstream_deadline.py by

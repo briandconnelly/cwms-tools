@@ -94,6 +94,8 @@ INPUT_CEILING = 11_000
 #: #177's typed repairs measured 52,521 (2026-10-13).
 #: #181's `_compact()` measured 48,509 (2026-10-13); lowered to match the
 #: total's ~6.8% headroom.
+#: #285 made `ok`, `temporary` and `retry_after_ms` required; measured 51,730
+#: (2026-12-25), under an unchanged ceiling.
 OUTPUT_CEILING = 52_000
 DESCRIPTION_CEILING = 4_000
 

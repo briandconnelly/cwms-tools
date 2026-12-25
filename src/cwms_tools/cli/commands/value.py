@@ -42,16 +42,19 @@ app = typer.Typer(
 )
 
 
-def _parse_id(spec: str) -> tuple[str, str, str]:
-    """Parse `OFFICE/NAME/PARAMETER`, e.g. `NWDM/FTPK/Elev`."""
+def _parse_id(spec: str, *, field: str = "id_spec", position: str = "") -> tuple[str, str, str]:
+    """Parse `OFFICE/NAME/PARAMETER`, e.g. `NWDM/FTPK/Elev`.
+
+    A malformed id is not echoed (#285), so `value get` locates it: `field` is
+    `id_specs[<index>]`, and `position` says the same in words.
+    """
     parts = spec.split("/", 2)
     if len(parts) != 3 or any(not p.strip() for p in parts):
         emit_error(
             CwmsToolsError.of(
                 ErrorCode.USAGE_ERROR,
-                "Expected `OFFICE/NAME/PARAMETER` form, e.g. `NWDM/FTPK/Elev`.",
-                field="id",
-                value=spec,
+                f"{position}Expected `OFFICE/NAME/PARAMETER` form, e.g. `NWDM/FTPK/Elev`.",
+                field=field,
                 reason="Pass each id as OFFICE/NAME/PARAMETER, e.g. NWDM/FTPK/Elev.",
             )
         )
@@ -145,7 +148,18 @@ def get(
     # envelope to stderr and exits before any aggregate is written. Parse every
     # id (syntax only) before the first producer call so a bad id anywhere
     # costs zero network calls (#228).
-    parsed = [(spec, *_parse_id(spec)) for spec in id_specs]
+    total = len(id_specs)
+    parsed = [
+        (
+            spec,
+            *_parse_id(
+                spec,
+                field=f"id_specs[{i}]",
+                position=f"Id {i + 1} of {total}: " if total > 1 else "",
+            ),
+        )
+        for i, spec in enumerate(id_specs)
+    ]
     for spec, office, name, parameter in parsed:
         try:
             # Each batch item gets its own per-call budget (#220).
