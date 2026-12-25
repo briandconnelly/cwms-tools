@@ -285,7 +285,9 @@ def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> Cw
             expected = error.get("ctx", {}).get("expected")
             reason = f"Allowed values: {expected}." if expected else f"{error['msg']}."
             received = error["input"]
-            if isinstance(received, (int, float)) and math.isfinite(received):
+            if isinstance(received, int) or (
+                isinstance(received, float) and math.isfinite(received)
+            ):
                 value = received
         problems.append(problem)
         if not first:

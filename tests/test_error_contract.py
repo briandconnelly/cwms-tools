@@ -132,6 +132,10 @@ def test_rejected_number_is_echoed_and_rejected_text_is_not() -> None:
     assert "value" not in err["details"]
 
 
+def test_rejected_integer_too_large_for_a_float_still_gets_the_envelope() -> None:
+    assert _error("cwms_get_value", {**PLACE, "unit": 10**310})["details"]["value"] == 10**310
+
+
 @pytest.mark.parametrize("tool", sorted(TOOL_ERROR_CODES))
 def test_every_tool_answers_a_bad_argument_with_the_envelope(tool) -> None:
     assert _error(tool, {"nope": 1})["code"] == "invalid_field"

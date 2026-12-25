@@ -310,7 +310,9 @@ def capability_contract_payload() -> dict[str, Any]:
                 "state, section). Text that failed parsing or validation (a timestamp, "
                 "cursor, enum value or wrong-type argument) is never echoed, because it "
                 "could be anything; `value` is then omitted and `details.field` names the "
-                "argument. A same-tool `repair` repeats your other arguments as sent."
+                "argument. An unknown argument is named only if its name is short and plain "
+                "(letters and underscores). A same-tool `repair` repeats your "
+                "other arguments as sent."
             ),
             "level_lookup_status": (
                 "With `with_status`, `partial` means some applicable levels did not "
