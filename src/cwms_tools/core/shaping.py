@@ -84,13 +84,21 @@ def shape_place_detail(payload: dict[str, Any], detail: Detail) -> dict[str, Any
 
     Summary mode prunes a `location` record to `LOCATION_SUMMARY_KEYS`, a
     describe `project` to `PROJECT_SUMMARY_KEYS`, each describe `locks` entry
-    to `LOCK_SUMMARY_KEYS`, and drops the verbose `raw` blob from each search
-    `result`. Each branch is a no-op when its key is
+    to `LOCK_SUMMARY_KEYS`, and drops the verbose `raw` blob and the unbounded
+    `co_located` list from each search or browse `result`. Both modes carry
+    `co_located_count`, the size of the list `full` returns (#296). Each branch is a
+    no-op when its key is
     absent (or `project` is null), so one function serves both place tools.
     """
-    if detail is Detail.FULL:
-        return dict(payload)
     pruned = dict(payload)
+    results = pruned.get("results")
+    if isinstance(results, list):
+        # The producer contract is a list of dict records; a non-dict entry is a
+        # core regression we want to surface, not silently drop (so it raises
+        # loudly rather than omitting the row).
+        pruned["results"] = [_shape_place_row(r, detail) for r in results]
+    if detail is Detail.FULL:
+        return pruned
     loc = pruned.get("location")
     if isinstance(loc, dict):
         pruned["location"] = {k: loc.get(k) for k in LOCATION_SUMMARY_KEYS if k in loc}
@@ -102,13 +110,15 @@ def shape_place_detail(payload: dict[str, Any], detail: Detail) -> dict[str, Any
         pruned["locks"] = [
             {k: lock[k] for k in LOCK_SUMMARY_KEYS if k in lock} for lock in lock_records
         ]
-    results = pruned.get("results")
-    if isinstance(results, list):
-        # The producer contract is a list of dict records; a non-dict entry is a
-        # core regression we want to surface, not silently drop (so `.items()`
-        # raises loudly rather than omitting the row).
-        pruned["results"] = [{k: v for k, v in r.items() if k != "raw"} for r in results]
     return pruned
+
+
+def _shape_place_row(row: dict[str, Any], detail: Detail) -> dict[str, Any]:
+    drop = {"raw", "co_located"} if detail is Detail.SUMMARY else set()
+    shaped = {k: v for k, v in row.items() if k not in drop}
+    if "co_located" in row:
+        shaped["co_located_count"] = len(row["co_located"])
+    return shaped
 
 
 def shape_value_detail(payload: dict[str, Any], detail: Detail) -> dict[str, Any]:

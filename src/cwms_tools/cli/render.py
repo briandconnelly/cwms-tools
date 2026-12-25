@@ -24,6 +24,7 @@ from cwms_tools.core.errors import (
     exit_code_for,
     surface_field_name,
     unexpected_wrapper_error,
+    without_stale_ts_id,
 )
 from cwms_tools.core.offices import ghost_office_repair, nw_rollup_target
 from cwms_tools.core.rounding import round_floats
@@ -237,6 +238,7 @@ def attach_repair_intent(
     intent = error.repair_intent
     if intent is None or error.envelope.code is ErrorCode.GHOST_OFFICE:
         return error
+    args, message = without_stale_ts_id(args, intent.overrides)
     if spec_key is None:
         arguments: dict[str, Any] = {**args, **intent.overrides}
     else:
@@ -251,6 +253,7 @@ def attach_repair_intent(
         tool=tool,
         arguments=arguments,
         alternative=intent.alternative,
+        message=message,
     )
     return error
 
@@ -281,6 +284,8 @@ def _localize_tool(repair: RepairHint) -> tuple[str, dict[str, Any]] | None:
         return "cwms-tools place search", out
     if repair.tool == "cwms_list_parameters" and "office" in args and "name" in args:
         return "cwms-tools place parameters", {"spec": f"{args['office']}/{args['name']}"}
+    if repair.tool == "cwms_describe_place" and "office" in args and "name" in args:
+        return "cwms-tools place describe", {"spec": f"{args['office']}/{args['name']}"}
     if repair.tool == "cwms_list_offices":
         return "cwms-tools offices", {}
     return None
@@ -290,7 +295,8 @@ def localize_repair(error: CwmsToolsError) -> CwmsToolsError:
     """Rewrite a core-built repair that names an MCP tool into a runnable CLI command.
 
     Core producers build generic repairs against the MCP tools
-    (`cwms_search_places`, `cwms_list_parameters`, `cwms_list_offices`) and
+    (`cwms_search_places`, `cwms_list_parameters`, `cwms_describe_place`,
+    `cwms_list_offices`) and
     name `cwms_get_profile` in the depth-string `alternative`; printed verbatim
     by the CLI, none of them can be replayed (#96). The tool rewrite is a no-op
     when `repair.tool` is already a `cwms-tools ...` command (an intent- or

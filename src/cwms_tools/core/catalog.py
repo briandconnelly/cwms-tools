@@ -172,7 +172,7 @@ def get_timeseries_catalog(
     `include_extents` controls whether each row carries the `extents`
     array with `latest-time` / `last-update` / `earliest-time`. The
     enriched response shape needs them for freshness; `ts_ids_for_location`
-    (and so `timeseries.require_canonical_ts_id`) doesn't, so the flag stays
+    (and so `timeseries.select_series`) doesn't, so the flag stays
     off by default.
     Requesting extents materially enlarges the response (tens of times
     larger for big offices), so flipping this for queries that don't
@@ -461,8 +461,14 @@ def enrich_locations(
     # place.
     incomplete: dict[str, tuple[str, CwmsToolsError | None]] = {}
     if like:
+        # Exact matches go in the first batch, so `batch_limit` never leaves the most
+        # likely answer unchecked (#297: FTPK, among 736 NWDM rows matching "FTPK").
+        ranked = sorted(
+            rows,
+            key=lambda r: match_tier(r["name"], r.get("public-name") or r.get("public_name"), like),
+        )
         ts_payload = _fetch_ts_batches(
-            office_id, [r["name"] for r in rows], incomplete, use_cache=use_cache
+            office_id, [r["name"] for r in ranked], incomplete, use_cache=use_cache
         )
     else:
         ts_payload = get_timeseries_catalog(office_id, use_cache=use_cache)
@@ -546,6 +552,14 @@ def _ts_entries(payload: Any) -> list[dict[str, Any]] | None:
 
 def _iter_ts_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return _ts_entries(payload) or []
+
+
+def match_tier(name: str, public_name: str | None, query: str) -> int:
+    """How exactly a location matches `query`, any case: 0 its id, 1 its public name, else 2."""
+    wanted = query.strip().casefold()
+    if name.casefold() == wanted:
+        return 0
+    return 1 if (public_name or "").casefold() == wanted else 2
 
 
 def _matches_like(row: dict[str, Any], needle: str) -> bool:

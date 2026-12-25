@@ -336,6 +336,7 @@ def _commands() -> list[dict[str, Any]]:
                     help="Results per page, 1 to 200 (invalid_field outside).",
                 ),
                 _opt("--cursor", "string", help="Pagination cursor from prior next_cursor."),
+                _opt("--detail", "string", default="summary", enum=["summary", "full"]),
             ],
             "error_codes": _errs(
                 "ghost_office",
@@ -387,6 +388,11 @@ def _commands() -> list[dict[str, Any]]:
                     "boolean",
                     default=False,
                     help="Classify against Location Levels (slow; ~8s budget).",
+                ),
+                _opt(
+                    "--ts-id",
+                    "string",
+                    help="Exact series (a `ts_ids` entry); must match the id. One id only.",
                 ),
                 _opt("--detail", "string", default="summary", enum=["summary", "full"]),
             ],
@@ -461,6 +467,11 @@ def _commands() -> list[dict[str, Any]]:
                         "points, or too many buckets, is `usage_error`. `summary` is "
                         "always present regardless of rollup."
                     ),
+                ),
+                _opt(
+                    "--ts-id",
+                    "string",
+                    help="Exact series (a `ts_ids` entry); must match the id.",
                 ),
                 _opt("--detail", "string", default="summary", enum=["summary", "full"]),
             ],

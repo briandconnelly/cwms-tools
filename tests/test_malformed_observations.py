@@ -113,7 +113,9 @@ def test_history_keeps_valid_points_and_counts_malformed_ones(detail, rollup, ba
     assert out["summary"] == {
         "count": 2,
         "first": 1.0,
+        "first_timestamp": "2026-05-01T02:00:00Z",
         "last": 3.0,
+        "last_timestamp": "2026-05-01T05:00:00Z",
         "min": 1.0,
         "max": 3.0,
         "mean": 2.0,
@@ -182,7 +184,9 @@ def test_a_malformed_profile_sensor_is_an_error_row(detail, monkeypatch) -> None
         lambda *_a, **_k: [{"name": n, "parameters": ["Temp-Water"]} for n in names],
     )
     monkeypatch.setattr(
-        timeseries, "require_canonical_ts_id", lambda _o, loc, p, **_k: f"{loc}.{p}.Inst.0.0.X"
+        timeseries,
+        "select_series",
+        lambda _o, loc, p, **_k: timeseries.SelectedSeries(f"{loc}.{p}.Inst.0.0.X"),
     )
 
     def fetch_window(ts_id: str, **_k: Any) -> dict[str, Any]:

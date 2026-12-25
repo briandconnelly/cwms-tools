@@ -120,6 +120,16 @@ def browse(
             ),
         ),
     ] = None,
+    detail: Annotated[
+        Detail,
+        typer.Option(
+            "--detail",
+            help=(
+                "'summary' gives `co_located_count`; 'full' also lists every co-located "
+                "id, which can run to megabytes on a large office."
+            ),
+        ),
+    ] = Detail.SUMMARY,
 ) -> None:
     """Browse the locations published by one office, with optional filters.
 
@@ -168,13 +178,11 @@ def browse(
         repair_args["limit"] = limit
         if cursor is not None:
             repair_args["cursor"] = cursor
+        repair_args["detail"] = detail.value
         # CLI repair must name the runnable command, not the MCP tool (#69).
         attach_ghost_office_repair(err, tool="cwms-tools region browse", args=repair_args)
         attach_repair_intent(
             err, tool="cwms-tools region browse", args={"office": office, **repair_args}
         )
         emit_error(localize_repair(err))
-    # `region browse` has no `--detail` toggle; it always emits the summary
-    # shape, routed through the shared shaper so it stays in lockstep with the
-    # `cwms_browse_region` MCP tool (e.g. both strip `raw` from results).
-    emit_model(BrowseRegionResponse, shaping.shape_place_detail(payload, Detail.SUMMARY))
+    emit_model(BrowseRegionResponse, shaping.shape_place_detail(payload, detail))

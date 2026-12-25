@@ -57,7 +57,8 @@ cwms-tools --machine place search "Reservoir" --office NWDM --cursor "$CURSOR"
 `--limit` sets the page size: 1 to 200, default 50. An integer outside that range,
 including `0`, is an `invalid_field` error; there is no unlimited option.
 
-The limit counts rows, not bytes. A row's `co_located` list can be long: browsing all of
+The limit counts rows, not bytes. By default a row has only `co_located_count`. With
+`--detail full` it also lists the ids, which can be long: browsing all of
 NWDM, where hundreds of locations share one point, a 200-row page can reach about 3 MB. Use
 a smaller page there. A smaller limit shrinks the response but not the work behind it: each
 page ranks the full match list again, from cached catalogs when they are still fresh.
@@ -71,8 +72,11 @@ cwms-tools --machine value history NWDM/FTPK/Elev \
   --begin 2025-01-01T00:00:00Z --end 2025-12-31T23:59:59Z
 # If response.next_begin is set, continue from there:
 cwms-tools --machine value history NWDM/FTPK/Elev \
-  --begin <next_begin> --end 2025-12-31T23:59:59Z
+  --begin <next_begin> --end 2025-12-31T23:59:59Z --ts-id <response.ts_id>
 ```
+
+Passing the returned `ts_id` keeps every page on the same series, even if the catalog
+changes in between.
 
 `next_begin` is the first instant that did not fit. Points that share a timestamp always
 arrive together, so a page can hold slightly fewer than 5,000 points. If the points at one
@@ -82,6 +86,17 @@ CDA may trim null points at the edges of each window.
 
 Each response's `summary` and `value_count` cover the whole window it asked for, not just
 the points returned. When you follow `next_begin`, use the first response's summary.
+`delta` is the change from `first_timestamp` to `last_timestamp`, the first and last usable
+points. If data starts late or stops early, that is less than the window.
+
+### Choosing a series
+
+A place can publish several series for one parameter. `value get`, `value history` and the
+matching MCP tools pick one by publisher rank, and `ts_id_alternatives_count` says how many
+others there were. To read a particular one, take its id from `ts_ids` in `place describe`
+and pass it as `--ts-id` (MCP: `ts_id`). It must match the place and parameter and be
+published there; otherwise the call fails, and no other series is read instead. `value get`
+takes `--ts-id` with one id only.
 
 ### Limits on history windows
 
@@ -102,6 +117,21 @@ null with `malformed: true`, leaves it out of `summary` and `buckets`, and count
 `malformed_count`. If the *latest* value is malformed, `value get` fails with
 `upstream_error` instead of returning an older reading, and `value profile` reports the
 error on that sensor.
+
+### Threshold status
+
+`value get --with-status` sets `status_class` from the names of the levels the value has
+reached. It looks only for high water: `nominal` means that at least one watch, action or
+flood level was compared and none was reached. It says nothing about low pools or drought.
+
+`unknown` with `level_lookup_status: computed` means every level was read but they do not
+settle the class. `status_unknown.reason` is then:
+
+- `unrecognized_level_crossed`: the value is at or above the levels named in
+  `status_unknown.levels`, and their names do not say what that means;
+- `no_flood_side_level`: no watch, action or flood level was found to compare with.
+
+In both cases `thresholds_active` lists every level, so you can judge for yourself.
 
 ### Threshold units
 

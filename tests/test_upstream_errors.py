@@ -114,7 +114,9 @@ def test_profile_degrades_a_sensor_whose_fetch_500s(configured, monkeypatch) -> 
 
     monkeypatch.setattr(values.timeseries.ts_api, "get_timeseries", boom)
     monkeypatch.setattr(
-        values.timeseries, "require_canonical_ts_id", lambda *_a, **_k: "X.Temp-Water.Inst.0.0.R"
+        values.timeseries,
+        "select_series",
+        lambda *_a, **_k: values.timeseries.SelectedSeries("X.Temp-Water.Inst.0.0.R"),
     )
     entry = values._profile_entry(
         "SWT", "X-D1m", "Temp-Water", {"value": 1.0}, window=values.timedelta(hours=1), unit="EN"

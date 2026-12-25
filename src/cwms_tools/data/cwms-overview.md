@@ -718,7 +718,8 @@ Naïve round-trips: 4–5. With a well-designed tool: 1.
 
 ### 9.2 "What's the trend / history?"
 
-1. Resolve and select the canonical ts_id (as in 9.1, steps 1–3).
+1. Resolve and select the canonical ts_id (as in 9.1, steps 1–3), and keep that exact
+   ts_id for every page of the window.
 2. Fetch a windowed series with appropriate downsampling for the
    time horizon.
 3. Optionally fetch levels valid over the same window (for plotting a
@@ -740,7 +741,8 @@ virtual levels don't need client-side branching:
    `/levels/{level_id}/timeseries?begin=now&end=now&interval=1Hour`
    (normalizes all four varieties into a single shape).
 5. Compare current observation to each threshold; classify status
-   (e.g. "above top of conservation pool", "below action stage").
+   (e.g. "above top of conservation pool", "below action stage"). Levels that are all
+   floors, or whose names you do not recognize, cannot show that conditions are normal.
 
 *Caveat:* pass a real unit such as `ft`, not `EN`, to that endpoint
 (see §8), and compare only when the observation and the level both report
@@ -818,7 +820,8 @@ hints. Enrich each match with:
 - `parameter_count` — immediate ghost detection
 - `publishers: [...]` — fingerprint of who publishes here
 - `last_data_timestamp` — catalog-extent hint (can lag weeks; `cwms_get_value` is fresh)
-- `co_located: [...]` — sibling records at the same coordinates
+- `co_located_count` — how many sibling records share the coordinates (the ids can run to
+  hundreds per row, so list them only on request)
 
 These four fields turn "search returns 20 hits, agent calls
 list_parameters on each" into "search returns 20 hits and agent

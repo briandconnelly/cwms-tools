@@ -62,7 +62,7 @@ COMPACT_ERROR_SCHEMA: Final[dict[str, Any]] = {
                     "type": "object",
                     "additionalProperties": False,
                     "description": (
-                        "Field diagnostics; omitted when none apply, never null. `reason` "
+                        "Omitted when empty, never null. `reason` "
                         "may explain recovery, with or without `repair`."
                     ),
                     "minProperties": 1,

@@ -192,7 +192,9 @@ def test_long_history_truncation_parity(configured, monkeypatch, rollup, detail)
     monkeypatch.setattr(
         timeseries.cwms_api, "get", lambda *_a, **_k: long_read | {"total": 300_001}
     )
-    monkeypatch.setattr(timeseries, "require_canonical_ts_id", lambda *a, **k: TS_ID)
+    monkeypatch.setattr(
+        timeseries, "select_series", lambda *a, **k: timeseries.SelectedSeries(TS_ID)
+    )
     window = ("2025-05-01T00:00:00Z", "2026-05-01T00:00:00Z")
     argv = ["value", "history", "SWT/FOSS/Elev", "--begin", window[0], "--end", window[1]]
     res = runner.invoke(app, ["--machine", *argv, "--rollup", rollup, "--detail", detail])

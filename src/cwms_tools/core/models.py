@@ -40,6 +40,11 @@ if TYPE_CHECKING:
 
 _LAST_DATA_DESC = "CDA catalog extent; can lag weeks or be null. Fresh: `cwms_get_value`."
 
+_ALTERNATIVES_DESC = (
+    "Other series auto-selection passed over for this parameter (`ts_ids` on "
+    "`cwms_describe_place`); pass `ts_id` to choose."
+)
+
 
 class Detail(StrEnum):
     """'summary' (compact, default) or 'full' (verbose fields + quality codes)."""
@@ -79,7 +84,7 @@ class SourceMeta(CompactDumpMixin, BaseModel):
     workaround: str | None = None
     upstream_status: int | None = Field(
         default=None,
-        description="Set on a recovered partial-success sub-call; omitted otherwise.",
+        description="HTTP status of a failed sub-call in a partial success.",
     )
 
 
@@ -235,7 +240,8 @@ class PlaceSummary(CompactDumpMixin, BaseModel):
     )
     publishers: list[str] = Field(default_factory=list)
     last_data_timestamp: str | None = Field(default=None, description=_LAST_DATA_DESC)
-    co_located: list[str] = Field(default_factory=list)
+    co_located_count: int | None = None
+    co_located: list[str] | None = Field(default=None, description="detail=full only.")
     data_at: list[str] = Field(
         default_factory=list,
         description=(
@@ -254,11 +260,8 @@ class PlaceSummary(CompactDumpMixin, BaseModel):
     raw: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Upstream location-catalog entry (`/catalog/LOCATIONS`); all upstream "
-            "fields and kebab-case keys are retained (floats are normalized to "
-            "six significant figures on the wire, like every response value). "
-            "Not the same key set as `cwms_describe_place`'s `location`; "
-            "unfiltered, detail=full only (search, not browse)."
+            "Upstream `/catalog/LOCATIONS` entry, kebab-case keys; not the key set of "
+            "`cwms_describe_place`'s `location`. detail=full only (search, not browse)."
         ),
     )
 
@@ -299,21 +302,22 @@ class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
     offices_skipped_for_budget: list[str] = Field(
         default_factory=list,
         description=(
-            "Offices over the per-call fanout budget; pass back in `office` to "
-            "widen. Signals scope incompleteness — orthogonal to `truncated`/"
-            "`has_more`, which only describe row completeness within offices "
-            "already searched."
+            "Not searched: over the per-call fanout budget; pass back in `office` to "
+            "widen. Unrelated to `has_more` (rows in searched offices)."
         ),
     )
     state: str | None = None
+    offices_not_searched_count: int | None = Field(
+        default=None,
+        description="`office` omitted: other curated offices, uncached so unsearched.",
+    )
     parameter: str | None = None
     nearby_non_matching_count: int | None = Field(
         default=None,
         description=(
-            "Confirmed non-matches dropped for not publishing `parameter`, when set; "
-            "omitted otherwise. Barren rows left unresolved by a failed sibling lookup "
-            "(`sibling_lookup_failed` in `partial_reasons`) can be absent from both "
-            "`results` and this count."
+            "Confirmed non-matches dropped for not publishing `parameter`. Rows left "
+            "unresolved (`sibling_lookup_failed` in `partial_reasons`) may be in neither "
+            "`results` nor this count."
         ),
     )
     parameter_suggestions: list[str] | None = Field(
@@ -328,11 +332,9 @@ class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
     repair_hint: SearchRepairHint | None = Field(
         default=None,
         description=(
-            "Search incomplete. `next_step` (enum order): none searched (blank query, "
-            "cold cache); offices skipped "
-            "for budget (`arguments.office`: those, then, if `office` omitted, unsearched "
-            "curated offices); only cached offices searched, no data match; budget skip "
-            "after a data match. Re-call with `arguments`; continue unless "
+            "Offices left to search. `next_step` (enum order): none searched (blank query, "
+            "cold cache); budget skips; only cached offices searched, no data match; "
+            "either gap after a data match. Re-call with `arguments`; continue unless "
             "`match_found_offices_skipped` (optional)."
         ),
     )
@@ -347,10 +349,7 @@ class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
     )
     truncated: bool = Field(
         default=False,
-        description=(
-            "Always false: `limit` never makes rows unrecoverable here — page "
-            "through the rest via `has_more`/`next_cursor` instead."
-        ),
+        description="Always false; page the rest with `next_cursor`.",
     )
     limit: int = Field(
         default=50,
@@ -385,22 +384,18 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
     name: str
     location: dict[str, Any] = Field(
         description=(
-            "Upstream Location DTO; keys keep CDA's kebab-case spelling "
-            "(`office-id`, `public-name`), not the envelope's snake_case. "
-            "detail=summary keeps the triage subset; detail=full retains all upstream "
-            "fields and kebab-case keys (floats are normalized to six significant "
-            "figures on the wire, like every response value)."
+            "Upstream Location DTO, kebab-case keys (`office-id`, `public-name`). "
+            "detail=summary keeps the triage subset; detail=full every field."
         ),
     )
     project: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Upstream Project DTO with kebab-case keys (not normalized to snake_case). "
+            "Upstream Project DTO, kebab-case keys. "
             "Null if not a project or the project lookup "
             "failed (see partial_reasons). detail=summary keeps only "
             "project-owner and authorizing-law ({} when neither is set); detail=full "
-            "retains all upstream fields and kebab-case keys (floats are normalized "
-            "to six significant figures on the wire, like every response value), "
+            "every field, "
             "and its nested location's 0.0 lat/lon are placeholders "
             "(use the top-level location)."
         ),
@@ -408,12 +403,10 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
     partial: bool
     partial_reasons: list[str] = Field(
         description=(
-            "Why `partial` is set: not_a_project, project_lookup_4xx (project null; "
-            "stable, cached), project_lookup_empty (project null; upstream sent an "
-            "empty body — transient and not cached, so a retry may succeed), "
-            "project_lookup_temporary (project null; upstream timed out or rate-limited "
-            "the lookup — not cached; wait, then retry), "
-            "lock_lookup_failed."
+            "Why `partial` is set: not_a_project, project_lookup_4xx (stable, cached), "
+            "project_lookup_empty (empty upstream body; not cached, a retry may succeed), "
+            "project_lookup_temporary (timed out or rate-limited; not cached; wait, then "
+            "retry), lock_lookup_failed. `project` is null for the project_* reasons."
         ),
     )
     parameters: list[str]
@@ -510,10 +503,7 @@ class BrowseRegionResponse(CompactDumpMixin, SuccessResponse):
     )
     truncated: bool = Field(
         default=False,
-        description=(
-            "Always false: `limit` never makes rows unrecoverable here — page "
-            "through the rest via `has_more`/`next_cursor` instead."
-        ),
+        description="Always false; page the rest with `next_cursor`.",
     )
     limit: int = Field(
         default=50,
@@ -536,22 +526,13 @@ class BrowseRegionResponse(CompactDumpMixin, SuccessResponse):
 
 
 class StatusClass(StrEnum):
-    """Heuristic status on `cwms_get_value` with `with_status`.
-
-    The most severe zone among the thresholds the observation is at or above:
-    flood (name contains the word 'flood'), action (whose name contains the
-    word 'action', 'warning', or 'surveillance'), watch (whose name contains the
-    word 'watch' or 'monitor', or a conservation ceiling such as Top of
-    Conservation / Top of Normal / Rule Curve, or a flood-pool base such as
-    Base of Flood Control). Terms match as whole words (so 'Flooding Stage' is
-    unrecognized); names such as 'Base/Bottom/Beginning of ... Flood ...' are the
-    conservation ceiling (watch), not flood. Floor-type levels (inactive, bottom,
-    streambed, dead, minimum) count as nominal: `nominal` means no level above a floor is
-    crossed; the classifier is flood-side only and does not represent low-pool
-    or drought conditions. 'unknown' when no levels exist, the lookup was
-    skipped or failed, only unrecognized level names were crossed, or an
-    unrecognized level above the highest crossed floor is also crossed. Read
-    `thresholds_active` (each with its `zone`) for the specific band.
+    """Heuristic, from level names (whole words): the most severe `zone` among
+    thresholds at or below the value. flood ('flood'); action ('action', 'warning',
+    'surveillance'); watch ('watch', 'monitor', a conservation ceiling such as Top of
+    Conservation or Rule Curve, or a flood-pool base). Floors (inactive, bottom, dead)
+    are nominal. 'nominal' means at least one watch, action or flood level was evaluated
+    and no level above a floor is crossed; it says nothing about low pool or drought.
+    'unknown' otherwise: see `level_lookup_status` and `status_unknown`.
     """
 
     NOMINAL = "nominal"
@@ -616,6 +597,14 @@ class UnresolvedThreshold(CompactDumpMixin, BaseModel):
     )
 
 
+# Why `unknown` despite a complete lookup (#301); short, it ships in `tools/list`.
+class StatusUnknown(CompactDumpMixin, BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Literal["unrecognized_level_crossed", "no_flood_side_level"]
+    levels: list[str] = Field(description="`specified_level_id`s crossed but not recognized.")
+
+
 class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     """Response shape for `cwms_get_value`."""
 
@@ -623,6 +612,7 @@ class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     ts_id: str
+    ts_id_alternatives_count: int | None = Field(default=None, description=_ALTERNATIVES_DESC)
     office_id: str
     location: str
     parameter: str
@@ -631,6 +621,9 @@ class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     unit: str
     timestamp: str | None = None
     status_class: StatusClass
+    status_unknown: StatusUnknown | None = Field(
+        default=None, description="Why 'unknown' although the lookup was 'computed'."
+    )
     thresholds_active: list[ActiveThreshold]
     level_lookup_status: LevelLookupStatus
     thresholds_unresolved: list[UnresolvedThreshold] = Field(
@@ -676,12 +669,17 @@ class HistorySummary(CompactDumpMixin, BaseModel):
     count: int = Field(
         description="Points with a finite value (others excluded).",
     )
-    first: float = Field(description="Earliest value by timestamp.")
-    last: float = Field(description="Latest value by timestamp.")
+    first: float = Field(description="Earliest value.")
+    first_timestamp: str
+    last: float = Field(description="Latest value.")
+    last_timestamp: str
     min: float
     max: float
     mean: float
-    delta: float = Field(description="`last - first` over the window.")
+    delta: float = Field(
+        description="`last - first`: change from first_timestamp to last_timestamp, "
+        "which can span less than the window."
+    )
 
 
 class HistoryBucket(CompactDumpMixin, BaseModel):
@@ -713,6 +711,7 @@ class HistoryResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     ts_id: str
+    ts_id_alternatives_count: int | None = Field(default=None, description=_ALTERNATIVES_DESC)
     office_id: str
     location: str
     parameter: str
@@ -722,17 +721,13 @@ class HistoryResponse(CompactDumpMixin, SuccessResponse):
     end: str
     rollup: Rollup = Field(
         description=(
-            "The applied rollup; the server never changes it. 'raw' (points in "
-            "`values`, capped at 5,000 — see `truncated`) or 'hourly'/'daily' "
-            "(aggregates in `buckets`, at most 5,000; use these for windows longer "
-            "than about two days)."
+            "The applied rollup, never changed by the server. 'raw': points in `values`, at "
+            "most 5,000 (see `truncated`); 'hourly'/'daily': aggregates in `buckets`, at "
+            "most 5,000."
         ),
     )
     summary: HistorySummary | None = Field(
-        description=(
-            "First/last/min/max/mean/delta/count over the window; null only when "
-            "no numeric observations exist."
-        ),
+        description=("Over the numeric points in the window; null only when there are none."),
     )
     values: list[HistoryPoint] = Field(
         description=(
@@ -874,6 +869,13 @@ class PublishersForParameterResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid", serialize_by_alias=True)
 
     parameter: str
+    parameter_suggestions: list[str] | None = Field(
+        default=None,
+        description=(
+            "No publisher found: similar codes the indexed offices publish, "
+            "alternatives not corrections."
+        ),
+    )
     publishers: list[PublisherCoverage]
     publisher_count: int
     ts_count: int
@@ -981,6 +983,7 @@ __all__ = [
     "SearchPlacesResponse",
     "SourceMeta",
     "StatusClass",
+    "StatusUnknown",
     "SuccessResponse",
     "TsIdParts",
     "UnresolvedThreshold",

@@ -117,6 +117,18 @@ def get(
             ),
         ),
     ] = False,
+    ts_id: Annotated[
+        str | None,
+        typer.Option(
+            "--ts-id",
+            help=(
+                "Exact timeseries to read, one of the `ts_ids` from `place describe`; its "
+                "location and parameter must match the id. An unpublished one is an "
+                "error, never replaced by another series. Omit to select by publisher rank "
+                "(`ts_id_alternatives_count` counts the others). Needs exactly one id."
+            ),
+        ),
+    ] = None,
     detail: Annotated[
         Detail,
         typer.Option(
@@ -160,6 +172,15 @@ def get(
         )
         for i, spec in enumerate(id_specs)
     ]
+    if ts_id is not None and total > 1:
+        emit_error(
+            CwmsToolsError.of(
+                ErrorCode.USAGE_ERROR,
+                "--ts-id names one series, so it needs exactly one id.",
+                field="ts_id",
+                reason="Run `value get` once per series. Nothing was read.",
+            )
+        )
     for spec, office, name, parameter in parsed:
         try:
             # Each batch item gets its own per-call budget (#220).
@@ -169,6 +190,7 @@ def get(
                     office,
                     name,
                     parameter,
+                    ts_id=ts_id,
                     window=window,
                     unit=unit.value,
                     classify_against_levels=with_status,
@@ -199,6 +221,7 @@ def get(
                     tool="cwms-tools value get",
                     arguments={
                         "id_specs": [f"{target}/{name}/{parameter}"],
+                        **({"ts_id": ts_id} if ts_id is not None else {}),
                         "window_hours": window_hours,
                         "unit": unit.value,
                         "with_status": with_status,
@@ -209,6 +232,7 @@ def get(
                 err,
                 tool="cwms-tools value get",
                 args={
+                    **({"ts_id": ts_id} if ts_id is not None else {}),
                     "window_hours": window_hours,
                     "unit": unit.value,
                     "with_status": with_status,
@@ -303,6 +327,18 @@ def history(
             ),
         ),
     ] = Rollup.RAW,
+    ts_id: Annotated[
+        str | None,
+        typer.Option(
+            "--ts-id",
+            help=(
+                "Exact timeseries to read, one of the `ts_ids` from `place describe`; its "
+                "location and parameter must match the id. An unpublished one is an "
+                "error, never replaced by another series. Omit to select by publisher rank "
+                "(`ts_id_alternatives_count` counts the others)."
+            ),
+        ),
+    ] = None,
     detail: Annotated[
         Detail,
         typer.Option(
@@ -315,7 +351,8 @@ def history(
 
     Sets `truncated: true` with a `truncation_hint` when the raw-point
     response cap (5,000 points under `--rollup raw`) trims `values`; continue
-    via `next_begin` until `truncated` is false. `summary` still covers the
+    via `next_begin`, with `--ts-id` set to the returned `ts_id`, until
+    `truncated` is false. `summary` still covers the
     full window. For trend questions, read `summary` or pass
     `--rollup hourly|daily` for a compact per-bucket view of the full window.
     Points sharing a timestamp are never split across responses.
@@ -335,6 +372,7 @@ def history(
             parameter,
             begin=begin_dt,
             end=end_dt,
+            ts_id=ts_id,
             unit=unit.value,
             rollup=rollup.value,
         )
@@ -354,6 +392,7 @@ def history(
             spec_key="id_spec",
             spec_suffix=f"{name}/{parameter}",
             args={
+                **({"ts_id": ts_id} if ts_id is not None else {}),
                 "begin": begin,
                 "end": end,
                 "unit": unit.value,
@@ -365,6 +404,7 @@ def history(
             err,
             tool="cwms-tools value history",
             args={
+                **({"ts_id": ts_id} if ts_id is not None else {}),
                 "begin": begin,
                 "end": end,
                 "unit": unit.value,

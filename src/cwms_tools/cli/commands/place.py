@@ -151,19 +151,22 @@ def search(
     """Search for places by name across one or more offices in scope.
 
     Each result is enriched with parameter_count (0 = ghost record),
-    active publishers, last data timestamp, co-located variants, and
+    active publishers, last data timestamp, `co_located_count` (the ids
+    themselves need `--detail full`), and
     `data_at` — when a barren parent has a co-located sibling that
     publishes data (e.g. the Lake Washington `UBLW_S1` parent has no
     ts ids but `UBLW_S1-D21,0ft` does), `data_at` names that sibling
-    so the agent doesn't have to walk the co_located list to find it.
-    Data-bearing records sort first.
+    so the agent doesn't have to walk the co-located ids to find it.
+    Records with data (their own, or at a `data_at` sibling) sort first; among
+    them an exact catalog id, then an exact public name, leads.
 
     Depth-tagged WQ sensor rows (e.g. `GWLW_S1-D3,0ft`) carry a
     structured `depth: {value, unit}` (e.g. `{value: 3.0, unit: "ft"}`),
     so there's no need to parse the cryptic id.
 
-    A top-level `repair_hint` (with `partial: true`) keeps the search
-    followable to exhaustion; it appears in three cases. When `--office` is
+    A top-level `repair_hint` keeps the search
+    followable to exhaustion (`partial: true` marks an incomplete result); it
+    appears in three cases. When `--office` is
     omitted and no curated office is cached, a non-blank query searches the
     first budgeted batch of curated data-bearing offices itself; only a
     blank query still resolves to an empty scope, and the hint then names
@@ -172,8 +175,9 @@ def search(
     omitted, by the curated offices not yet searched). When `--office` is omitted,
     only some curated offices are cached, and no match has data (barren
     records do not count), it names the curated offices that were never
-    searched. Once a match with data is found, a budget skip carries `next_step`
-    `match_found_offices_skipped` instead: same continuation, but optional;
+    searched. Once a match with data is found, either gap carries `next_step`
+    `match_found_offices_skipped` instead: same continuation, but optional
+    (`offices_not_searched_count` counts the uncached curated offices);
     stop if a result answers the query. Keep following any other
     `repair_hint`; the chain ends when a response carries none. A response with no match that has
     data and no `repair_hint` carries `scope_note`: only `offices_searched`

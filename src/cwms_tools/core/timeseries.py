@@ -12,7 +12,7 @@ because the wrapper would download every page before we could count them.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import cwms.api as cwms_api
 import cwms.timeseries.timeseries as ts_api
@@ -181,15 +181,91 @@ def fetch_latest(
     return {**series, "latest": latest}
 
 
-def require_canonical_ts_id(
+class SelectedSeries(NamedTuple):
+    """The series a value or history read uses (#295)."""
+
+    ts_id: str
+    #: Other published series for the same location and parameter that automatic
+    #: selection passed over; 0 when the caller named the series.
+    alternatives: int = 0
+
+
+def check_ts_id(ts_id: str, *, location: str, parameter: str) -> None:
+    """Refuse a `ts_id` that cannot belong to `location` and `parameter` (#295).
+
+    Local, so the surfaces run it before any upstream call. Malformed text is not
+    echoed (#285).
+    """
+    parts = publishers.parse_ts_id(ts_id)
+    if parts is None or not all(segment.strip() for segment in ts_id.split(".")):
+        raise CwmsToolsError.of(
+            ErrorCode.INVALID_FIELD,
+            "ts_id is not a six-segment timeseries id.",
+            field="ts_id",
+            reason=(
+                "Expected Location.Parameter.Type.Interval.Duration.Version, e.g. "
+                "FTPK.Elev.Inst.1Hour.0.Best-MRBWM. Omit ts_id to select a series "
+                "automatically."
+            ),
+        )
+    for argument, given, segment in (
+        ("name", location, parts.location),
+        ("parameter", parameter, parts.parameter),
+    ):
+        if segment != given:
+            raise CwmsToolsError.of(
+                ErrorCode.INVALID_FIELD,
+                f"ts_id is for {argument} {segment!r}, not {given!r}.",
+                field="ts_id",
+                value=ts_id,
+                reason=(
+                    f"Pass the {argument} the ts_id names, or omit ts_id to select a series "
+                    "automatically. Nothing was read."
+                ),
+            )
+
+
+#: Most ts_ids listed in the error for an unpublished one.
+_MAX_LISTED_TS_IDS = 10
+
+
+def _ts_id_not_found(
+    office: str, location: str, ts_id: str, published: list[str]
+) -> CwmsToolsError:
+    listed = ", ".join(published[:_MAX_LISTED_TS_IDS])
+    more = len(published) - _MAX_LISTED_TS_IDS
+    return CwmsToolsError.of(
+        ErrorCode.NOT_FOUND,
+        f"{office}/{location} does not publish this ts_id.",
+        field="ts_id",
+        value=ts_id,
+        reason=(
+            f"Published for this parameter: {listed}"
+            + (f" and {more} more" if more > 0 else "")
+            + ". No other series was substituted. Pass one of these, or omit ts_id."
+        ),
+        repair=RepairHint(
+            next_step="list_published_series",
+            tool="cwms_describe_place",
+            arguments={"office": office, "name": location},
+        ),
+        endpoints_called=["/catalog/TIMESERIES"],
+    )
+
+
+def select_series(
     office: str,
     location: str,
     parameter: str,
     *,
+    ts_id: str | None = None,
     use_cache: bool = True,
     sibling_repair: bool = True,
-) -> str:
-    """The canonical ts_id for `(office, location, parameter)`, or a self-repairing error.
+) -> SelectedSeries:
+    """The series to read for `(office, location, parameter)`, or a self-repairing error.
+
+    With `ts_id`, exactly that series or an error, never another one (#295). Otherwise
+    the canonical (highest-ranked) one, with the number of candidates passed over.
 
     One catalog fetch, three failure branches (#96/#163):
     A. the location publishes other parameters -> `not_found` naming them, with
@@ -210,7 +286,14 @@ def require_canonical_ts_id(
     ts_ids = catalog.ts_ids_for_location(office, location, use_cache=use_cache)
     tsid = publishers.pick_canonical(ts_ids, parameter=parameter)
     if tsid is not None:
-        return tsid
+        published = sorted(
+            {t for t in ts_ids if (p := publishers.parse_ts_id(t)) and p.parameter == parameter}
+        )
+        if ts_id is None:
+            return SelectedSeries(tsid, len(published) - 1)
+        if ts_id in published:
+            return SelectedSeries(ts_id)
+        raise _ts_id_not_found(office, location, ts_id, published)
     if ts_ids:
         raise _parameter_not_found(office, location, parameter, ts_ids)
     loc_payload = catalog.get_locations_catalog(office, use_cache=use_cache)
@@ -397,7 +480,9 @@ def _ms_to_rfc3339(ts_ms: Any) -> str | None:
 
 
 __all__ = [
+    "SelectedSeries",
+    "check_ts_id",
     "fetch_latest",
     "fetch_window",
-    "require_canonical_ts_id",
+    "select_series",
 ]

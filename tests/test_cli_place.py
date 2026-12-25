@@ -386,14 +386,24 @@ def test_region_browse_returns_ghost_office_error_for_nwo() -> None:
     # to the rollup target, echoing the rest of the original call.
     repair = payload["error"]["repair"]
     assert repair["tool"] == "cwms-tools region browse"
-    assert repair["arguments"] == {"office": "NWDM", "state": "MT", "limit": 10}
+    assert repair["arguments"] == {
+        "office": "NWDM",
+        "state": "MT",
+        "limit": 10,
+        "detail": "summary",
+    }
 
 
 def test_region_browse_ghost_office_repair_echoes_kind() -> None:
     result = runner.invoke(app, ["region", "browse", "--office", "NWO", "--kind", "lock"])
     assert result.exit_code == 12
     repair = json.loads(result.stderr)["error"]["repair"]
-    assert repair["arguments"] == {"office": "NWDM", "kind": "lock", "limit": 50}
+    assert repair["arguments"] == {
+        "office": "NWDM",
+        "kind": "lock",
+        "limit": 50,
+        "detail": "summary",
+    }
 
 
 def test_region_browse_blank_kind_is_usage_error() -> None:
@@ -433,6 +443,7 @@ def test_region_browse_ghost_office_repair_echoes_bbox() -> None:
         "north": 36.0,
         "east": -98.0,
         "limit": 50,
+        "detail": "summary",
         "office": "NWDM",
     }
 

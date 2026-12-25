@@ -232,7 +232,9 @@ def test_classify_only_unrecognized_crossed_is_unknown() -> None:
 def test_classify_floor_cannot_vouch_for_unrecognized_level_below_observation() -> None:
     ladder = [_t("Top of Inactive", 2160.0), _t("Top of Carryover Multiple Use", 2234.0)]
     assert levels.classify(2240.0, ladder)[0] == "unknown"
-    assert levels.classify(2200.0, ladder)[0] == "nominal"
+    # Below the unrecognized level, but nothing flood-side was evaluated (#294).
+    assert levels.classify(2200.0, ladder)[0] == "unknown"
+    assert levels.classify(2200.0, [*ladder, _t("Flood Stage", 2250.0)])[0] == "nominal"
 
 
 def test_applicable_revisions_treats_naive_level_date_as_utc() -> None:
