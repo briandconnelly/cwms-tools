@@ -291,3 +291,40 @@ def test_schema_exposes_window_hours_bounds() -> None:
     walk(json.loads(res.stdout))
     assert len(found) == 2
     assert all(o["minimum"] == 1 and o["maximum"] == 8784 for o in found)
+
+
+# --------------------------------------------------------------------------
+# #282: the longer-span advice must be callable on both surfaces
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hours", [0, 8785])
+@pytest.mark.parametrize("kind", ["value", "profile"])
+@pytest.mark.parametrize("surface", ["cli", "mcp"])
+def test_bad_window_names_a_real_history_call(configured, surface, kind, hours) -> None:
+    if surface == "cli":
+        argv = CLI_VALUE if kind == "value" else CLI_PROFILE
+        err = _cli_error([*argv, "--window-hours", str(hours)])
+    else:
+        base = MCP_VALUE if kind == "value" else MCP_PROFILE
+        err = _mcp(f"cwms_get_{kind}", {**base, "window_hours": hours})[1]["error"]
+    _expect_invalid_window(err, hours)
+    reason = err["details"]["reason"]
+    assert "1 to 8784" in reason
+    # A profile's parent string has no series of its own: history needs one sensor.
+    assert "one location and parameter" in reason
+    assert "one depth sensor" in reason
+
+    mcp_advice = re.search(r"MCP `(\w+)` with `(\w+)` and `(\w+)`", reason)
+    cli_advice = re.search(r"CLI `cwms-tools ([\w ]+)` with `(--\w+)` and `(--\w+)`", reason)
+    assert mcp_advice is not None
+    assert cli_advice is not None
+    tool = asyncio.run(build_server().get_tool(mcp_advice[1]))
+    assert tool is not None
+    assert set(mcp_advice.groups()[1:]) <= set(tool.parameters["required"])
+    root = json.loads(runner.invoke(app, ["schema"]).stdout)
+    command = next(c for c in root["commands"] if c["path"] == f"cwms-tools {cli_advice[1]}")
+    required = {o["name"] for o in command["options"] if o.get("required")}
+    assert set(cli_advice.groups()[1:]) <= required
+    help_text = runner.invoke(app, [*cli_advice[1].split(), "--help"])
+    assert help_text.exit_code == 0
