@@ -1000,3 +1000,59 @@ def test_history_rollup_offset_parity(detail: str, configured, monkeypatch) -> N
     )
     assert cli == mcp
     assert cli["bucket_offset"] == "-08:00"
+
+
+def _arm_seasonal_level(mocked) -> None:
+    """A real producer's inputs: an observation above one seasonal level."""
+    level_id = "FOSS.Elev.Inst.0.Top of Conservation"
+    ts_ms = 1_779_040_800_000
+    row = {
+        "location-level-id": level_id,
+        "specified-level-id": "Top of Conservation",
+        "level-date": "2000-01-01T00:00:00Z",
+        "seasonal-values": [{"value": 1642.0, "offset-months": 0}],
+        "interval-months": 12,
+    }
+    root = re.escape(API_ROOT)
+    bodies: list[tuple[str | re.Pattern[str], dict[str, Any]]] = [
+        (
+            f"{API_ROOT}catalog/TIMESERIES",
+            {"entries": [{"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev"}]},
+        ),
+        (re.compile(rf"{root}timeseries.*"), {"units": "ft", "values": [[ts_ms, 1648.21, 0]]}),
+        (f"{API_ROOT}levels", {"levels": [row], "total": 1}),
+        (re.compile(rf"{root}levels/[^/?]+(\?.*)?$"), row),
+        (
+            re.compile(rf"{root}levels/[^/?]+/timeseries.*"),
+            {"units": "ft", "values": [[ts_ms, 1642.0, 0]]},
+        ),
+    ]
+    for url, body in bodies:
+        mocked.add(responses.GET, url, json=body)
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
+def test_value_seasonal_threshold_parity_real_producer(detail: str, configured) -> None:
+    """A seasonal threshold carries no workaround marker on either surface."""
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        _arm_seasonal_level(mocked)
+        cli = _cli_data(
+            VALUE, ["value", "get", "SWT/FOSS/Elev", "--with-status", "--detail", detail]
+        )
+        mcp = _mcp_data(
+            "cwms_get_value",
+            {
+                "office": "SWT",
+                "name": "FOSS",
+                "parameter": "Elev",
+                "with_status": True,
+                "detail": detail,
+            },
+        )
+    for data in (cli, mcp):
+        assert data["level_lookup_status"] == "computed"
+        [threshold] = data["thresholds_active"]
+        assert threshold["value"] == 1642.0
+        assert ("level_id" in threshold) is (detail == "full")
+        assert "source_workaround" not in threshold
+    assert cli == mcp
