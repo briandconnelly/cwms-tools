@@ -9,6 +9,8 @@ Recoverable failure modes:
   200/204, #137) → partial with `project_lookup_empty`. Unlike the 404/4xx
   fallbacks this is an anomaly, not a fact about the place, so it is not
   cached.
+- 408 and 429 → partial with `project_lookup_temporary` + the captured status.
+  Also not a fact about the place, so not cached (#291).
 - Other 4xx → partial with `project_lookup_4xx` + the captured status. This
   includes the 406 "No Format for this content-type and data-type" that
   cwms-python <= 1.0.8 triggered for every project by requesting the v2 JSON
@@ -19,7 +21,7 @@ Recoverable failure modes:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from cwms.api import ApiError
 from cwms.projects.projects import get_project as _upstream_get_project
@@ -29,6 +31,9 @@ from cwms_tools.core.cache import build_cache_key, get_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.session import current_config
 from cwms_tools.core.upstream import failure_summary, is_record
+
+#: 4xx statuses a retry may clear: request timeout and rate limit.
+_TEMPORARY_4XX: Final = frozenset({408, 429})
 
 
 def get_one(office_id: str, name: str, *, use_cache: bool = True) -> dict[str, Any]:
@@ -40,6 +45,8 @@ def get_one(office_id: str, name: str, *, use_cache: bool = True) -> dict[str, A
       source_workaround: null, upstream_status: null}`.
     - 404 (location is not a project): `partial: true, partial_reasons:
       ["not_a_project"]`, `upstream_status: 404`.
+    - 408 or 429: `partial: true, partial_reasons: ["project_lookup_temporary"]`,
+      `upstream_status: <code>`; not cached.
     - Other 4xx: `partial: true, partial_reasons: ["project_lookup_4xx"]`,
       `upstream_status: <code>`.
     - Empty or non-object body: `partial: true, partial_reasons:
@@ -51,7 +58,8 @@ def get_one(office_id: str, name: str, *, use_cache: bool = True) -> dict[str, A
     key = build_cache_key("location_catalog", office_id, "project", name, api_root=cfg.api_root)
     if use_cache:
         hit = cache.get(key)
-        if hit is not None:
+        # Versions before #291 cached the 408/429 fallback; ask again instead.
+        if hit is not None and hit.get("upstream_status") not in _TEMPORARY_4XX:
             return hit
 
     endpoint = f"/projects/{office_id}/{name}"
@@ -66,7 +74,8 @@ def get_one(office_id: str, name: str, *, use_cache: bool = True) -> dict[str, A
                 endpoints_called=[endpoint],
                 temporary=True,
             ) from exc
-        cache.set(key, fallback, ttl=cache.ttl_for("location_catalog"))
+        if fallback["upstream_status"] not in _TEMPORARY_4XX:
+            cache.set(key, fallback, ttl=cache.ttl_for("location_catalog"))
         return fallback
     except Exception as exc:  # defensive for non-ApiError surprises (transport errors)
         raise CwmsToolsError.of(
@@ -126,7 +135,9 @@ def _classify_and_fallback(
             office_id,
             name,
             use_cache=use_cache,
-            partial_reason="project_lookup_4xx",
+            partial_reason=(
+                "project_lookup_temporary" if status in _TEMPORARY_4XX else "project_lookup_4xx"
+            ),
             upstream_status=status,
         )
 

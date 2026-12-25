@@ -63,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cwms_describe_place` and `cwms-tools place describe` no longer cache a rate-limited (429)
+  or timed-out (408) project lookup, which left `project` null for 6 hours. The response still
+  has the location, and `partial_reasons` now says `project_lookup_temporary` instead of
+  `project_lookup_4xx`: wait, then retry. Entries cached by earlier versions are ignored (#291).
 - Reading one chunk of an overview section returns the section's title and summary, and
   `next_chunk_id` while more chunks remain, from both `cwms_get_overview_section` and the
   chunk resource. The tool returned empty strings and a null id (#286).
