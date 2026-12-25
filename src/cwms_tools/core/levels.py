@@ -22,7 +22,9 @@ import cwms.levels.location_levels as ll_api
 from cwms_tools.core import deadline
 from cwms_tools.core.cache import build_cache_key, get_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.core.numeric import finite_float
 from cwms_tools.core.session import current_config
+from cwms_tools.core.units import physical_unit
 from cwms_tools.core.upstream import (
     empty_collection_error,
     require_collection,
@@ -253,7 +255,8 @@ def fetch_level_value(
     values labelled EN.
 
     Constant levels return the configured scalar. Every return carries
-    `evaluated_at`.
+    `evaluated_at`. `unit` in the result is the one the payload reported, or None: it is
+    never assumed from the request (#277). `value` is None when it is not a finite number.
     """
     at = at or effective_date
     with upstream_call(f"/levels/{level_id}", operation=f"level lookup for {office}/{level_id}"):
@@ -279,7 +282,7 @@ def fetch_level_value(
             "effective_date": effective_date.isoformat(),
             "variety": "constant",
             "value": constant,
-            "unit": payload.get("level-units-id") or payload.get("levelUnitsId") or unit,
+            "unit": _reported_unit(payload),
             "source_workaround": None,
             "evaluated_at": at.isoformat(),
         }
@@ -302,7 +305,7 @@ def fetch_level_value(
         "effective_date": effective_date.isoformat(),
         "variety": "other",
         "value": None,
-        "unit": payload.get("level-units-id") or unit,
+        "unit": _reported_unit(payload),
         "source_workaround": None,
         "raw": payload,
         "evaluated_at": at.isoformat(),
@@ -377,13 +380,17 @@ def classify(
     unrecognized level lies above it (a floor cannot vouch for what is above
     it); `nominal` when thresholds exist and none is crossed. Annotated
     thresholds are sorted by value descending, then name, for determinism.
+
+    Bare numbers are compared: the caller must already have checked that every threshold
+    is in the observation's unit (`values._resolve_raw`, #277). A non-finite observation
+    is `unknown` and a non-finite threshold is skipped (#280).
     """
-    if observation is None:
+    if finite_float(observation) is None or observation is None:
         return "unknown", thresholds
     annotated: list[dict[str, Any]] = []
     for t in thresholds:
-        value = t.get("value")
-        if not isinstance(value, (int, float)):
+        value = finite_float(t.get("value"))
+        if value is None:
             continue
         relation = "above" if observation > value else "below" if observation < value else "at"
         annotated.append(
@@ -481,10 +488,14 @@ def _coerce_dt(raw: Any) -> datetime | None:
 
 def _constant_value_from(payload: dict[str, Any]) -> float | None:
     for key in ("constant-value", "constantValue", "level-value", "levelValue"):
-        v = payload.get(key)
-        if isinstance(v, (int, float)):
-            return float(v)
+        value = finite_float(payload.get(key))
+        if value is not None:
+            return value
     return None
+
+
+def _reported_unit(payload: dict[str, Any]) -> str | None:
+    return physical_unit(payload.get("level-units-id") or payload.get("levelUnitsId"))
 
 
 def _is_seasonal(payload: dict[str, Any]) -> bool:
@@ -539,7 +550,7 @@ def _seasonal_value(
         "effective_date": effective_date.isoformat(),
         "variety": "seasonal",
         "value": _first_value_from(payload),
-        "unit": payload.get("units") or payload.get("unit") or unit,
+        "unit": physical_unit(payload.get("units") or payload.get("unit")),
         "source_workaround": None,
         "level_config": level_payload,
         "evaluated_at": at.isoformat(),
@@ -551,11 +562,7 @@ def _first_value_from(payload: dict[str, Any]) -> float | None:
     if isinstance(values, list) and values:
         row = values[0]
         if isinstance(row, list) and len(row) >= 2:
-            v = row[1]
-            try:
-                return float(v) if v is not None else None
-            except (TypeError, ValueError):
-                return None
+            return finite_float(row[1])
     return None
 
 

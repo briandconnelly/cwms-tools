@@ -556,6 +556,7 @@ class LevelLookupStatus(StrEnum):
     COMPUTED = "computed"
     TIMED_OUT = "timed_out"
     PARTIAL = "partial"
+    UNRESOLVED = "unresolved"
     NO_LEVELS = "no_levels"
     LOOKUP_FAILED = "lookup_failed"
 
@@ -588,12 +589,17 @@ class UnresolvedThreshold(CompactDumpMixin, BaseModel):
         default=None,
         description="fetch_failed only: the upstream error's flag; true means a retry may help.",
     )
-    reason: Literal["fetch_failed", "malformed_row", "no_numeric_value"] = Field(
+    value: float | None = Field(
+        default=None, description="unit_mismatch only: the level's number, in `unit`."
+    )
+    unit: str | None = None
+    reason: Literal["fetch_failed", "malformed_row", "no_numeric_value", "unit_mismatch"] = Field(
         description=(
             "fetch_failed: the value read failed upstream (see `temporary`). "
             "malformed_row: the listing row lacked its ids. "
-            "no_numeric_value: the level has no numeric value here (e.g. a "
-            "timeseries or virtual level)."
+            "no_numeric_value: the level has no finite number here (e.g. a "
+            "timeseries or virtual level). "
+            "unit_mismatch: its unit or the value's is missing, or they differ; not compared."
         ),
     )
 
@@ -621,7 +627,7 @@ class ValueWithContextResponse(CompactDumpMixin, BaseModel):
         description=(
             "Applicable levels that did not resolve, with a reason each. Always "
             "non-empty when level_lookup_status is 'partial' (status_class is then "
-            "'unknown'); may be empty for 'no_levels' or 'lookup_failed'."
+            "'unknown') or 'unresolved'; may be empty for 'no_levels' or 'lookup_failed'."
         ),
     )
     level_lookup_temporary: bool | None = Field(
@@ -645,6 +651,10 @@ class HistoryPoint(CompactDumpMixin, BaseModel):
     timestamp: str | None = None
     value: float | None = None
     quality: int | None = None
+    malformed: bool | None = Field(
+        default=None,
+        description="True when the upstream value was not a finite number (`value` is null).",
+    )
 
 
 class HistorySummary(CompactDumpMixin, BaseModel):
@@ -736,6 +746,13 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
         description=(
             "Raw point count for the window; may exceed `len(values)` when "
             "rollup buckets or truncation apply."
+        ),
+    )
+    malformed_count: int | None = Field(
+        default=None,
+        description=(
+            "Points in the window whose upstream value was not a finite number: null in "
+            "`values`, excluded from `summary` and `buckets`. Omitted when none."
         ),
     )
     truncated: bool = False

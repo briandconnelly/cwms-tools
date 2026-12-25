@@ -24,9 +24,11 @@ from cwms_tools.core import (
     publishers,
     timeseries,
     timeutil,
+    units,
 )
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.models import Rollup
+from cwms_tools.core.numeric import finite_float
 
 #: Allowed `rollup` modes for `get_history`, derived from the `Rollup` enum so
 #: the enum stays the single source of truth (no drift). `raw` returns every
@@ -83,8 +85,11 @@ def get_value(
       incomplete data is never reported); the resolved thresholds stay in
       `thresholds_active` so a crossed one is still visible, and
       `thresholds_unresolved` names the rest with a reason each.
+    - `"unresolved"`: levels apply and at least one carries a number, but none could be
+      compared because its unit or the observation's is missing or they differ
+      (`thresholds_unresolved` reason `unit_mismatch`, #277). Units are never converted.
     - `"no_levels"`: the listing succeeded, nothing resolved and no level read
-      failed upstream (none defined, or none carries a numeric value);
+      failed upstream (none defined, or none carries a finite number);
       `thresholds_unresolved` may be non-empty. Retrying will not change it.
     - `"lookup_failed"`: the upstream lookup failed: the listing failed or could not be
       read completely (a failed later page, repeated or malformed cursor, exhausted page
@@ -138,7 +143,8 @@ def get_value(
             location=location,
             parameter=parameter,
             observation=observation,
-            unit=series.get("unit", unit),
+            # Not `unit`: that falls back to the requested system when CDA names none.
+            unit=series.get("measured_unit") or "",
             at=observed_at,
         )
 
@@ -492,6 +498,7 @@ def get_history(
         "end": series["end"],
         "rollup": rollup,
         "value_count": len(values),
+        "malformed_count": sum(1 for v in values if v.get("malformed")) or None,
         "summary": _summarize(values),
         "truncated": False,
         "truncation_hint": None,
@@ -721,6 +728,9 @@ class LevelOutcome:
     reason: str | None = None
     #: For `fetch_failed`: the upstream envelope's `temporary` flag (a retry may help).
     temporary: bool | None = None
+    #: For `unit_mismatch`: what the level reported, so the threshold is not lost.
+    value: float | None = None
+    unit: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -728,13 +738,20 @@ class LevelOutcome:
 
 
 #: Why a level did not resolve: the value fetch raised upstream, the listing row lacked
-#: its ids, or the level carries no numeric value (unsupported variety, e.g. timeseries
-#: or virtual levels, or a non-numeric payload).
+#: its ids, the level carries no finite number (unsupported variety, e.g. timeseries
+#: or virtual levels, or a non-numeric payload), or its unit is not known to be the
+#: observation's.
 REASON_FETCH_FAILED = "fetch_failed"
 REASON_MALFORMED = "malformed_row"
 REASON_NO_NUMERIC_VALUE = "no_numeric_value"
+REASON_UNIT_MISMATCH = "unit_mismatch"
 _UNIDENTIFIED = "<unidentified>"
-UNRESOLVED_REASONS = (REASON_FETCH_FAILED, REASON_MALFORMED, REASON_NO_NUMERIC_VALUE)
+UNRESOLVED_REASONS = (
+    REASON_FETCH_FAILED,
+    REASON_MALFORMED,
+    REASON_NO_NUMERIC_VALUE,
+    REASON_UNIT_MISMATCH,
+)
 
 
 @dataclass(frozen=True)
@@ -856,7 +873,8 @@ def _resolve_thresholds_with_timeout(
     Returns `(thresholds_active, status_class, level_lookup_status, thresholds_unresolved,
     level_lookup_temporary)`.
     `level_lookup_status` is one of: `computed` (every applicable level resolved),
-    `partial` (some did not: class is forced to `unknown`), `timed_out`, `no_levels`
+    `partial` (some did not: class is forced to `unknown`), `timed_out`, `unresolved`
+    (levels carry numbers but none is in the observation's unit), `no_levels`
     (listing succeeded, nothing resolved, no upstream failure) or `lookup_failed`
     (listing failed or was incomplete, or nothing resolved and at least one read failed
     upstream; the
@@ -893,6 +911,10 @@ def _classify_raw(raw: RawThresholds, observation: float) -> _Classified:
             entry: dict[str, Any] = {"level_id": o.level_id, "reason": o.reason}
             if o.reason == REASON_FETCH_FAILED:
                 entry["temporary"] = bool(o.temporary)
+            if o.value is not None:
+                entry["value"] = o.value
+            if o.unit is not None:
+                entry["unit"] = o.unit
             unresolved.append(entry)
     status_class, thresholds = levels.classify(observation, list(raw.candidates))
     if not thresholds:
@@ -900,8 +922,10 @@ def _classify_raw(raw: RawThresholds, observation: float) -> _Classified:
             # Nothing resolved and at least one level failed upstream: a retry may help.
             temps = [bool(o.temporary) for o in raw.outcomes if o.reason == REASON_FETCH_FAILED]
             return [], "unknown", "lookup_failed", unresolved, any(temps)
+        if any(o.reason == REASON_UNIT_MISMATCH for o in raw.outcomes):
+            return [], "unknown", "unresolved", unresolved, None
         # Nothing usable and nothing failed upstream: none defined, or none carries a
-        # numeric value. A retry cannot change that.
+        # finite number. A retry cannot change that.
         return [], "unknown", "no_levels", unresolved, None
     if unresolved:
         # A reassuring class from incomplete data is worse than none: the unresolved
@@ -921,6 +945,10 @@ def _resolve_raw(
     """Find every level matching `<location>.<parameter>.*` and fetch its value at `at`.
 
     One applicable revision per level id is evaluated. Observation-independent.
+
+    `unit` is the unit CDA reported for the observation, blank when it reported none. A
+    level becomes a candidate only when its own reported unit is the same (#277). With no
+    usable observation unit nothing can be compared, so no level is read.
     """
     try:
         listing = levels.list_levels(office, location=location, parameter=parameter)
@@ -943,6 +971,9 @@ def _resolve_raw(
                 LevelOutcome(str(level_id or specified or _UNIDENTIFIED), REASON_MALFORMED)
             )
             continue
+        if units.physical_unit(unit) is None:
+            outcomes.append(LevelOutcome(level_id, REASON_UNIT_MISMATCH))
+            continue
         revision = _coerce_dt(row.get("level-date") or row.get("levelDate")) or at
         try:
             level_value = levels.fetch_level_value(
@@ -953,17 +984,23 @@ def _resolve_raw(
                 LevelOutcome(level_id, REASON_FETCH_FAILED, temporary=exc.envelope.temporary)
             )
             continue
-        value = level_value.get("value")
-        if not isinstance(value, (int, float)):
+        value = finite_float(level_value.get("value"))
+        if value is None:
             outcomes.append(LevelOutcome(level_id, REASON_NO_NUMERIC_VALUE))
+            continue
+        level_unit = level_value.get("unit")
+        if not units.same_unit(level_unit, unit):
+            outcomes.append(
+                LevelOutcome(level_id, REASON_UNIT_MISMATCH, value=value, unit=level_unit)
+            )
             continue
         outcomes.append(LevelOutcome(level_id))
         candidates.append(
             {
                 "specified_level_id": specified,
                 "level_id": level_id,
-                "value": float(value),
-                "unit": level_value.get("unit", unit),
+                "value": value,
+                "unit": level_unit,
                 "source_workaround": level_value.get("source_workaround"),
             }
         )

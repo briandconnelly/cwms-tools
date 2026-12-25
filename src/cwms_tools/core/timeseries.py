@@ -15,6 +15,8 @@ import cwms.timeseries.timeseries as ts_api
 
 from cwms_tools.core import catalog, depth, publishers, timeutil
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint, RepairIntent
+from cwms_tools.core.numeric import finite_float
+from cwms_tools.core.units import physical_unit
 from cwms_tools.core.upstream import require_collection, upstream_call
 
 
@@ -53,6 +55,9 @@ def fetch_window(
         "ts_id": ts_id,
         "office_id": office,
         "unit": payload.get("units") or payload.get("unit") or unit,
+        # The unit CDA reported, or None. `unit` above falls back to the requested one
+        # for display, which must never be compared against a threshold (#277).
+        "measured_unit": physical_unit(payload.get("units") or payload.get("unit")),
         "begin": begin.isoformat(),
         "end": end.isoformat(),
         "values": _values_from_payload(payload),
@@ -69,12 +74,27 @@ def fetch_latest(
 ) -> dict[str, Any]:
     """Fetch the most recent observation in the last `window`.
 
-    `latest` is the highest-timestamp row with `value` populated, or None if the
-    window holds none.
+    `latest` is the highest-timestamp row that is not null, or None if the window holds
+    none. When that row's value is malformed (#280) this raises `upstream_error`: an
+    older reading must not be passed off as the current one.
     """
     end = datetime.now(tz=UTC)
     series = fetch_window(ts_id, office=office, begin=end - window, end=end, unit=unit)
-    return {**series, "latest": _latest_point(series["values"])}
+    latest = _latest_point(series["values"])
+    if latest is not None and latest.get("malformed"):
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            f"The latest value of {ts_id} (at {latest['timestamp']}) is not a finite number.",
+            field="ts_id",
+            value=ts_id,
+            reason=(
+                "The upstream sample is malformed, so there is no usable current value. "
+                "A history read of this location and parameter still returns the valid "
+                "samples before it."
+            ),
+            endpoints_called=["/timeseries"],
+        )
+    return {**series, "latest": latest}
 
 
 def require_canonical_ts_id(
@@ -228,7 +248,11 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
     The upstream format is `[ [date_ms, value, quality], ... ]` keyed by
     the `value-columns` field. Our normalized shape carries `timestamp`
-    (RFC3339 UTC), `value` (float|None), and `quality` (int|None).
+    (RFC3339 UTC), `value` (float|None), and `quality` (int|None). A value that is
+    present but not a finite number becomes null and the point carries
+    `malformed: True`, so it stays distinct from a genuine null (#280).
+
+    A row that is not `[date, value, ...]` raises: dropping it would hide data loss.
     """
     raw_values = payload.get("values")
     if not isinstance(raw_values, list):
@@ -238,28 +262,38 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in raw_values:
         if not isinstance(row, list) or len(row) < 2:
-            continue
-        ts_ms = row[0]
-        value = row[1]
+            raise CwmsToolsError.of(
+                ErrorCode.UPSTREAM_ERROR,
+                "timeseries fetch: upstream returned a malformed row for /timeseries.",
+                endpoints_called=["/timeseries"],
+                temporary=True,
+            )
+        value = finite_float(row[1])
         quality = row[2] if len(row) > 2 else None
         _ = col_names  # reserved for future column-aware decoding
-        out.append(
-            {
-                "timestamp": _ms_to_rfc3339(ts_ms),
-                "value": _coerce_float(value),
-                "quality": quality,
-            }
-        )
+        point: dict[str, Any] = {
+            "timestamp": _ms_to_rfc3339(row[0]),
+            "value": value,
+            # Not an integer code: unknown quality, which null already means.
+            "quality": quality if type(quality) is int else None,
+        }
+        if value is None and row[1] is not None:
+            point["malformed"] = True
+        out.append(point)
     return out
 
 
 def _latest_point(values: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Chronologically latest point with a value and a parseable timestamp.
+    """Chronologically latest non-null point with a parseable timestamp.
+
+    A malformed point counts as non-null, so the caller can see it is the latest.
 
     Unparseable timestamps are never selected; of points at the identical
     instant the last-listed wins.
     """
-    return timeutil.latest_point([v for v in values if v.get("value") is not None])
+    return timeutil.latest_point(
+        [v for v in values if v.get("value") is not None or v.get("malformed")]
+    )
 
 
 def _ms_to_rfc3339(ts_ms: Any) -> str | None:
@@ -267,18 +301,9 @@ def _ms_to_rfc3339(ts_ms: Any) -> str | None:
         return None
     try:
         dt = datetime.fromtimestamp(int(ts_ms) / 1000, tz=UTC)
-    except (ValueError, TypeError, OSError):
+    except (ValueError, TypeError, OSError, OverflowError):
         return None
     return dt.isoformat().replace("+00:00", "Z")
-
-
-def _coerce_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 __all__ = [

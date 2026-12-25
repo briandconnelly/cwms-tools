@@ -46,7 +46,7 @@ def _call(
         location=location,
         parameter="Elev",
         observation=observation,
-        unit="EN",
+        unit="ft",
         at=at,
     )
 
@@ -324,7 +324,7 @@ def test_cli_process_exits_promptly_with_an_abandoned_lookup() -> None:
         atexit.register(concurrency.shutdown)
         out = values._resolve_thresholds_with_timeout(
             timeout=0.2, office="SWT", location="FOSS", parameter="Elev",
-            observation=1.0, unit="EN", at=datetime.now(UTC),
+            observation=1.0, unit="ft", at=datetime.now(UTC),
         )
         print(out[2])
         """

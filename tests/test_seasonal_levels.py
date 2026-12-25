@@ -200,7 +200,7 @@ def test_seasonal_read_refuses_a_unit_system(configured, unit) -> None:
 def test_observation_without_a_unit_leaves_the_seasonal_threshold_unresolved(
     configured, monkeypatch
 ) -> None:
-    """`fetch_window` falls back to the requested `EN` when CDA omits the unit."""
+    """A unit system never stands in for the observation's unit (#277)."""
     level_id = "FOSS.Elev.Inst.0.Rule Curve"
     row = {**SEASONAL, "location-level-id": level_id}
     monkeypatch.setattr(levels, "list_levels", lambda *_a, **_k: {"levels": [row]})
@@ -210,7 +210,8 @@ def test_observation_without_a_unit_leaves_the_seasonal_threshold_unresolved(
         _mock_seasonal(mocked)
         args = {"office": "SWT", "location": "FOSS", "parameter": "Elev", "at": AT}
         unresolved = values._resolve_raw(**args, unit="EN")
+        assert len(mocked.calls) == 0  # nothing to compare, so no level is read
         resolved = values._resolve_raw(**args, unit="ft")  # Control
     assert unresolved.candidates == ()
-    assert [o.reason for o in unresolved.outcomes] == [values.REASON_FETCH_FAILED]
+    assert [o.reason for o in unresolved.outcomes] == [values.REASON_UNIT_MISMATCH]
     assert [c["value"] for c in resolved.candidates] == [1645.0]
