@@ -220,10 +220,14 @@ for _tool in ("cwms_get_overview_section", "cwms_list_offices"):
 
 
 #: Advertised codes that upstream mocks cannot provoke: `cwms_list_offices` degrades to a
-#: fallback slice on any fetch failure, so only the per-call deadline (an executor queue
-#: past its budget) produces `upstream_error`. Covered in tests/test_upstream_deadline.py by
-#: `test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_queue`.
-DEADLINE_ONLY: set[tuple[str, str]] = {("cwms_list_offices", "upstream_error")}
+#: fallback slice on any fetch failure and `cwms_publishers_for_parameter` absorbs per-office
+#: failures into `coverage`, so only the per-call deadline (an executor queue past its
+#: budget) produces `upstream_error`. Covered in tests/test_upstream_deadline.py by
+#: `test_mcp_tool_returns_an_envelope_when_the_deadline_passes_in_the_queue`.
+DEADLINE_ONLY: set[tuple[str, str]] = {
+    ("cwms_list_offices", "upstream_error"),
+    ("cwms_publishers_for_parameter", "upstream_error"),
+}
 
 
 _INTERNAL_PRODUCERS = {

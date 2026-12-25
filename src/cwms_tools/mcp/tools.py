@@ -214,6 +214,8 @@ def iserror_aware(fn):
 #: Published, not enforced by pydantic: `places.validate_limit` answers out-of-range
 #: values with the structured `invalid_field` envelope instead of a protocol error.
 _LIMIT_BOUNDS: dict[str, Any] = {"minimum": 1, "maximum": places.MAX_PAGE_LIMIT}
+#: Same, for `timeutil.validate_window_hours`.
+_WINDOW_BOUNDS: dict[str, Any] = {"minimum": 1, "maximum": timeutil.MAX_WINDOW_HOURS}
 
 
 def register_place_tools(mcp: FastMCP) -> None:
@@ -504,7 +506,11 @@ def register_value_tools(mcp: FastMCP) -> None:
         parameter: Annotated[str, _PARAMETER_HINT],
         window_hours: Annotated[
             int,
-            "How far back to search for the most recent value, in hours (1 to 8784).",
+            Field(
+                description="How far back to search for the most recent value, in hours "
+                "(1 to 8784).",
+                json_schema_extra=_WINDOW_BOUNDS,
+            ),
         ] = 24,
         unit: Annotated[Literal["EN", "SI"], _UNIT_HINT] = "EN",
         with_status: Annotated[
@@ -669,7 +675,11 @@ def register_value_tools(mcp: FastMCP) -> None:
         ],
         window_hours: Annotated[
             int,
-            "How far back to search for each sensor's most recent value, in hours (1 to 8784).",
+            Field(
+                description="How far back to search for each sensor's most recent value, "
+                "in hours (1 to 8784).",
+                json_schema_extra=_WINDOW_BOUNDS,
+            ),
         ] = 24,
         unit: Annotated[Literal["EN", "SI"], "Unit system: 'EN' (ft, °F) or 'SI' (m, °C)."] = "EN",
         detail: Detail = Detail.SUMMARY,

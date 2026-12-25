@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
   imply that every value is an observation. The tools do not read CDA's forecast
   endpoints, but a series they select may hold computed or forecast values (#281).
+- Server instructions are laid out as short rules, routing and references, and name their
+  final line near the top so an agent can tell whether its copy was cut off (#286).
+- `cwms_get_overview_section` omits `body` and `next_chunk_id` when they do not apply,
+  instead of sending null (#286).
 - Rewrote the README as a short introduction for new users, with a worked example,
   Claude Code plugin install steps, and a `uvx` MCP config that works outside a
   checkout. CLI and MCP contract details moved to `docs/reference.md`.
@@ -51,9 +55,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loopback bind answers `421 Misdirected Request` when a reverse proxy or tunnel
   forwards a different `Host` header. Pass the public hostname with `--allowed-host`,
   or set `FASTMCP_HTTP_ALLOWED_HOSTS`. stdio is unaffected (#267).
+- `cwms://capabilities` states the verified protocol revisions and transports, what
+  `fingerprint` covers, that read-only tools may write the local cache, the default
+  60-second deadline per call, and how cursors behave (#286).
+- The `window_hours` input schemas of `cwms_get_value` and `cwms_get_profile` publish
+  their bounds, 1 to 8784 (#286).
 
 ### Fixed
 
+- Reading one chunk of an overview section returns the section's title and summary, and
+  `next_chunk_id` while more chunks remain, from both `cwms_get_overview_section` and the
+  chunk resource. The tool returned empty strings and a null id (#286).
+- `cwms://capabilities` includes `data_provenance`, which its other fields refer to, and
+  lists `upstream_error` for `cwms_publishers_for_parameter`, which can return it when
+  the server is busy (#286).
 - `cwms_get_value` with `with_status` no longer compares numbers in different or unknown
   units. A 20 ft reading was reported as 10 above a 10 m flood level. Such thresholds are
   now in `thresholds_unresolved` with reason `unit_mismatch`, and with their value and

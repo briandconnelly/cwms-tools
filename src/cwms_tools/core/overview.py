@@ -75,12 +75,6 @@ class OverviewSection:
             )
         return out
 
-    def get_chunk(self, chunk_id: str) -> OverviewChunk | None:
-        for c in self.chunks():
-            if c.chunk_id == chunk_id:
-                return c
-        return None
-
 
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _TABLE_DELIM = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")

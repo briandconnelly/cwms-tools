@@ -62,35 +62,42 @@ from cwms_tools.mcp.tools import (
     stamp_envelope,
 )
 
-INSTRUCTIONS = (
-    f"{SERVER_TITLE}\n\n"
-    "Start with `cwms://capabilities` for the structured server summary "
-    "— tools, resources, error codes, fingerprint, and what this server "
-    "deliberately does not do. "
-    "First-call contract: every place-specific tool (`cwms_describe_place`, "
-    "`cwms_list_parameters`, `cwms_get_value`, `cwms_get_history`, `cwms_get_profile`) "
-    "needs an `office` code AND the case-sensitive catalog `name` (FTPK, not "
-    "'Fort Peck'; FOSS, not 'Foss Lake'); `parameter` codes are case-sensitive "
-    "(Elev, Flow-In). Typical chain: `cwms_search_places` (name → office + "
-    "catalog id) → `cwms_describe_place` or `cwms_list_parameters` → "
-    "`cwms_get_value` / `cwms_get_history`. With office, id and parameter already known, "
-    "`cwms_get_value` alone is the one-shot path. No forecast endpoints or "
-    "attachments. Values come from an ordinary timeseries chosen by parameter and "
-    "publisher rank; whether it is observed, computed or forecast is not verified, so "
-    "check the returned `ts_id` and `publisher`. "
-    "Valid `office` codes for the tools are "
-    "listed at `cwms://offices` (with NW rollup guidance and region → office hints). "
-    "The bundled CWMS orientation document is "
-    "indexed at `cwms://overview`; fetch a section via "
-    "`cwms://overview/{section_id}{?detail}` or, if your client does not "
-    "browse MCP resources, the `cwms_get_overview_section` tool returns "
-    "the same content. Defects in cwms-tools itself — not ghost records, NW "
-    "stubs, or a CDA failure correctly reported as `upstream_error` — go to "
-    f"{ISSUES_URL} (`issues_url` on `cwms://capabilities`, with the full "
-    "guidance under `issue_reporting`): offer it to the user with the "
-    "symbolic error code, `request_id`, `fingerprint`, and `version` rather "
-    "than filing unasked; the tracker is public."
-)
+#: Last line of `INSTRUCTIONS`. Some clients deliver only a prefix, so the text names this
+#: line near the top and an agent can tell whether its copy was cut (#286).
+INSTRUCTIONS_FINAL_LINE = "END OF CWMS-TOOLS INSTRUCTIONS"
+
+INSTRUCTIONS = f"""\
+{SERVER_TITLE}. Read-only; no forecast endpoints or attachments.
+Start with `cwms://capabilities`. If this text does not end with the line \
+"{INSTRUCTIONS_FINAL_LINE}", your copy was cut: that resource has the full contract.
+
+RULES
+- Place tools (`cwms_describe_place`, `cwms_list_parameters`, `cwms_get_value`, \
+`cwms_get_history`, `cwms_get_profile`) need an `office` code AND the case-sensitive \
+catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
+- `parameter` codes are case-sensitive (Elev, Flow-In).
+- Check the returned `ts_id` and `publisher` before calling a value observed. The series is \
+chosen by parameter and publisher rank; whether it is observed, computed or forecast is \
+not verified.
+- Offer to report a defect in cwms-tools itself; never file unasked, the tracker is public.
+
+ROUTING
+- Name only: `cwms_search_places` (gives office + catalog id), then `cwms_describe_place` or \
+`cwms_list_parameters`, then `cwms_get_value` / `cwms_get_history`.
+- Office, id and parameter known: `cwms_get_value` alone.
+- Office codes, NW rollups, region hints: `cwms://offices` or `cwms_list_offices`.
+
+REFERENCES
+- `cwms://capabilities`: tools, resources, error codes, limits, fingerprint, and what this \
+server does not do.
+- `cwms://overview`: index of the CWMS orientation document; sections at \
+`cwms://overview/{{section_id}}{{?detail}}`. Without resource support, \
+`cwms_get_overview_section` returns the same content.
+- Defects: {ISSUES_URL} (`issues_url`; guidance in `issue_reporting` on \
+`cwms://capabilities`). Include the error code, `request_id`, `fingerprint` and `version`. \
+Ghost records, NW stubs and a CDA failure reported as `upstream_error` are not defects.
+
+{INSTRUCTIONS_FINAL_LINE}"""
 
 
 # --------------------------------------------------------------------------
@@ -109,7 +116,7 @@ class OverviewChunkRef(BaseModel):
     has_more: bool
 
 
-class OverviewSectionResponse(SuccessResponse):
+class OverviewSectionResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     section_id: str
@@ -350,7 +357,8 @@ def build_server() -> FastMCP:
     )
     async def _capabilities() -> dict[str, Any]:
         """Structured server summary: name, version, fingerprint, tools, resources,
-        error codes, negative scope, and active wrapper-bug workarounds."""
+        error codes, negative scope, protocol, deadline, caching and pagination
+        facts, and active wrapper-bug workarounds."""
         return capabilities_payload()
 
     @mcp.resource(
@@ -428,12 +436,13 @@ def build_server() -> FastMCP:
         mime_type="application/json",
     )
     async def _overview_chunk(section_id: str, chunk_id: str) -> dict[str, Any]:
-        """One body chunk of an overview section, identified by a stable chunk id.
+        """One body chunk of an overview section, with the section's title and summary.
 
         Chunk ids come from the `chunks` list returned by the section
-        endpoint. They remain stable for the same server fingerprint
-        (visible at `cwms://capabilities.fingerprint`); a fingerprint
-        change indicates new chunk ids.
+        endpoint; `next_chunk_id` names the following chunk and is present
+        whenever `has_more` is true. Ids are stable for the same server
+        fingerprint (visible at `cwms://capabilities.fingerprint`); after a
+        fingerprint change, re-read the section for current ids.
         """
         payload = overview_chunk_payload(section_id, chunk_id)
         if payload is None:
@@ -478,8 +487,8 @@ def build_server() -> FastMCP:
         ] = Detail.SUMMARY,
         chunk_id: Annotated[
             str | None,
-            "Returns just that chunk's body; ids come from a prior section "
-            "read's `chunks` list. Requires `section_id`.",
+            "Returns just that chunk; ids come from `next_chunk_id` or a "
+            "section read's `chunks`. Requires `section_id`.",
         ] = None,
     ) -> OverviewSectionResponse | OverviewIndexResponse | ErrorRef:
         """Read the bundled CWMS orientation document, or one section of it.
@@ -525,8 +534,8 @@ def build_server() -> FastMCP:
                 )
             return OverviewSectionResponse(
                 section_id=chunk["section_id"],
-                title="",  # chunks don't carry a separate title
-                summary="",
+                title=chunk["title"],
+                summary=chunk["summary"],
                 size_bytes=chunk["byte_range"][1] - chunk["byte_range"][0],
                 sha256=chunk["sha256"],
                 chunks=[
@@ -538,7 +547,7 @@ def build_server() -> FastMCP:
                     )
                 ],
                 body=chunk["body"],
-                next_chunk_id=None,
+                next_chunk_id=chunk.get("next_chunk_id"),
                 source=_overview_source(),
             )
 
@@ -593,4 +602,4 @@ def build_server() -> FastMCP:
     return mcp
 
 
-__all__ = ["INSTRUCTIONS", "build_server"]
+__all__ = ["INSTRUCTIONS", "INSTRUCTIONS_FINAL_LINE", "build_server"]

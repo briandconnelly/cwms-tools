@@ -27,6 +27,7 @@ from cwms_tools.cli.app import app
 from cwms_tools.core import concurrency, deadline, offices, session, transport
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError
+from cwms_tools.mcp.resources import TOOL_ERROR_CODES
 from cwms_tools.mcp.server import build_server
 
 if TYPE_CHECKING:
@@ -869,18 +870,23 @@ def test_the_watchdog_timer_is_cancelled_when_an_attempt_ends(scripted, monkeypa
     assert threading.active_count() <= before + 1  # no timer thread left per request
 
 
-def test_mcp_list_offices_returns_an_envelope_when_the_deadline_passes_in_the_queue(
-    one_worker, monkeypatch
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [("cwms_list_offices", {}), ("cwms_publishers_for_parameter", {"parameter": "Elev"})],
+)
+def test_mcp_tool_returns_an_envelope_when_the_deadline_passes_in_the_queue(
+    one_worker, monkeypatch, tool, args
 ) -> None:
     monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.3")
     server = build_server()  # built before the clock starts: only the call is timed
     started = time.monotonic()
-    result = asyncio.run(server.call_tool("cwms_list_offices", arguments={}))
+    result = asyncio.run(server.call_tool(tool, arguments=args))
     assert time.monotonic() - started < 0.3 + 0.25 + SLACK_S  # the worker is held for 10 s
     assert result.is_error is True
     err = (result.structured_content or {}).get("result", {})["error"]
     assert (err["code"], err["temporary"]) == ("upstream_error", True)
     assert err["retry_after_ms"] == deadline.TIMEOUT_RETRY_AFTER_MS
+    assert err["code"] in TOOL_ERROR_CODES[tool]
 
 
 # --------------------------------------------------------------------------
