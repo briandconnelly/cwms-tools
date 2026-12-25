@@ -14,6 +14,12 @@ if TYPE_CHECKING:
 #: Longest a finished call waits for its last notifications to be sent.
 _FLUSH_S = 0.5
 
+#: Most notifications one call sends, evenly spaced over its milestones. The SDK buffers
+#: 16 messages per HTTP request, result included. On a 2025-11-25 connection, a client that
+#: stops reading one response would, once that buffer is full, also block every other request
+#: in its session.
+MAX_NOTIFICATIONS = 10
+
 
 @contextlib.asynccontextmanager
 async def notifications() -> AsyncGenerator[None]:
@@ -39,7 +45,15 @@ async def notifications() -> AsyncGenerator[None]:
                 done, total, message = item
                 await ctx.report_progress(done, total, message)
 
+    sent = 0  # tenths of the work reported so far; `send` runs under the reporter's lock
+
     def send(done: int, total: int, message: str) -> None:
+        nonlocal sent
+        reached = done * MAX_NOTIFICATIONS // total
+        if total > MAX_NOTIFICATIONS:
+            if reached <= sent:
+                return
+            sent = reached
         loop.call_soon_threadsafe(queue.put_nowait, (done, total, message))
 
     task = asyncio.create_task(pump())

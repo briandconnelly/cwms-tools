@@ -62,6 +62,9 @@ def fetch_window(
         field="ts_id",
         value=ts_id,
     )
+    total, rows = payload.get("total"), len(payload["values"])
+    if type(total) is int and total > rows:  # never report an incomplete window as empty
+        raise _incomplete_window_error(ts_id, f"it holds {rows} of {total} rows")
     return {
         "ts_id": ts_id,
         "office_id": office,

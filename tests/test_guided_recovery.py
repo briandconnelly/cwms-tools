@@ -14,6 +14,8 @@ import cwms
 import pytest
 import responses
 from fastmcp import Client
+from mcp.server.session import ServerSession
+from mcp.server.streamable_http import REQUEST_STREAM_BUFFER_SIZE
 
 from cwms_tools.core import (
     catalog,
@@ -28,7 +30,7 @@ from cwms_tools.core import (
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.mcp import resources
-from cwms_tools.mcp.progress import notifications
+from cwms_tools.mcp.progress import MAX_NOTIFICATIONS, notifications
 from cwms_tools.mcp.server import INSTRUCTIONS, build_server
 from tests.surface_harness import (
     API_ROOT,
@@ -87,7 +89,8 @@ def _row(name: str, *, kind: str | None = "PROJECT", state: str = "OK") -> dict[
         ("Foss, Oklahoma", "Foss"),
         ("Lake Carlyle", "Carlyle"),
         ("Foss Oklahoma", "Foss"),
-        ("  Foss   Dam ", "Foss"),
+        ("Fort  Peck", "Fort Peck"),  # spaces count in a match: fix those first
+        (" Foss ", "Foss"),
         ("Foss", None),
         ("Lake Dam", None),  # nothing specific is left to search for
         ("", None),
@@ -196,6 +199,18 @@ def test_a_value_has_no_note(detail) -> None:
     assert out["value"] == 0.0 and "note" not in out
 
 
+@DETAILS
+def test_an_incomplete_window_is_an_error_not_an_empty_one(detail) -> None:
+    with responses.RequestsMock() as mocked:
+        stub_catalog(mocked)
+        stub_series(mocked, series_body([], total=1))
+        out = _agree(
+            cli(["value", "get", SPEC, "--detail", detail]),
+            mcp("cwms_get_value", {**PLACE, "detail": detail}),
+        )
+    assert (out["error"]["code"], out["error"]["temporary"]) == ("upstream_error", True)
+
+
 def _profile(monkeypatch, readings: dict[str, float | CwmsToolsError | None], **kwargs: Any):
     rows = [{**_row(n), "parameters": ["Temp-Water"]} for n in readings]
     monkeypatch.setattr(values.catalog, "enrich_locations", lambda *a, **k: copy.deepcopy(rows))
@@ -219,6 +234,17 @@ def test_profile_note_counts_empty_reads_not_failed_ones(monkeypatch) -> None:
     assert out["partial"] is True  # the failed one, as before
 
 
+@DETAILS
+def test_profile_note_parity(detail, monkeypatch) -> None:
+    _profile(monkeypatch, {"S1-D1,0ft": None, "S1-D2,0ft": 50.0})  # installs the stubs
+    args = {"office": "SWT", "name": "S1", "parameter": "Temp-Water", "detail": detail}
+    out = _agree(
+        cli(["value", "profile", "SWT/S1/Temp-Water", "--detail", detail]),
+        mcp("cwms_get_profile", args),
+    )
+    assert out["note"].startswith("1 of 2 sensors")
+
+
 def test_full_profile_has_no_note(monkeypatch) -> None:
     assert "note" not in _profile(monkeypatch, {"S1-D1,0ft": 50.0})
 
@@ -236,6 +262,7 @@ BROWSE_ROWS = [
     _row("C", kind="LOCK", state="TX"),
     _row("D", kind=None),
     _row("E", kind=" "),
+    _row("F", kind=" pump ", state="TX"),
 ]
 
 
@@ -243,8 +270,8 @@ BROWSE_ROWS = [
 @pytest.mark.parametrize(
     ("kind", "state", "kinds"),
     [
-        ("dam", None, {"LOCK": 1, "PROJECT": 2}),
-        ("dam", "OK", {"LOCK": 1, "PROJECT": 2}),  # counted before the state filter
+        ("dam", None, {"LOCK": 1, "PROJECT": 2, "PUMP": 1}),
+        ("dam", "OK", {"LOCK": 1, "PROJECT": 2, "PUMP": 1}),  # counted before the state filter
         ("lock", "OK", None),  # the kind exists; only the state excluded it
         ("project", None, None),
         (None, "KS", None),
@@ -263,6 +290,9 @@ def test_unknown_kind_lists_the_kinds_the_office_has(
         mcp("cwms_browse_region", {"office": "SWT", **args, "detail": detail}),
     )
     assert out.get("kinds_available") == kinds
+    for listed, count in (kinds or {}).items():  # every kind offered can be browsed
+        again = mcp("cwms_browse_region", {"office": "SWT", "kind": listed})
+        assert again["total_count"] == count
 
 
 # --- #309: last_data_timestamp is an observation time -------------------------------------
@@ -296,6 +326,11 @@ def test_unknown_kind_lists_the_kinds_the_office_has(
         ),
         ({"extents": [None, {"latest-time": 7}]}, None),
         ({}, None),
+        # A later date without a time is not an observation time.
+        (
+            {"extents": [{"latest-time": "2026-05-01T01:00:00Z"}, {"latest-time": "2026-05-02"}]},
+            "2026-05-01T01:00:00Z",
+        ),
     ],
 )
 def test_row_latest_time_is_the_latest_observation(row, expected) -> None:
@@ -364,7 +399,7 @@ def test_instructions_name_the_tool_path_before_the_rules() -> None:
 
 
 def _call_with_progress(
-    tool: str, args: dict[str, Any], *, listen: bool = True
+    tool: str, args: dict[str, Any]
 ) -> tuple[dict[str, Any], list[tuple[float, float | None, str | None]]]:
     seen: list[tuple[float, float | None, str | None]] = []
 
@@ -374,7 +409,7 @@ def _call_with_progress(
     async def go() -> dict[str, Any]:
         async with Client(build_server()) as client:
             result = await client.call_tool(
-                tool, args, raise_on_error=False, progress_handler=on_progress if listen else None
+                tool, args, raise_on_error=False, progress_handler=on_progress
             )
             await asyncio.sleep(0.05)  # anything sent after the result would arrive here
             assert result.structured_content is not None
@@ -416,12 +451,59 @@ def test_profile_reports_each_sensor(monkeypatch) -> None:
     assert [s[2] for s in seen] == [f"{i} of 4 sensors read" for i in (1, 2, 3, 4)]
 
 
-def test_no_listener_no_change(monkeypatch) -> None:
+def test_nothing_is_sent_without_a_progress_token(monkeypatch) -> None:
+    """`Client.call_tool` always sends a token, so this calls through the raw session."""
+    sent: list[Any] = []
+    real = ServerSession.send_progress_notification
+
+    async def spy(self: Any, *args: Any, **kwargs: Any) -> None:
+        sent.append(kwargs)
+        await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(ServerSession, "send_progress_notification", spy)
     monkeypatch.setattr(places.locations, "search", lambda *a, **k: [])
-    args = {"query": "x", "office": ["SWT", "MVS"]}
-    quiet, seen = _call_with_progress("cwms_search_places", args, listen=False)
-    loud, _ = _call_with_progress("cwms_search_places", args)
-    assert seen == [] and quiet == loud
+
+    async def ignore(*args: Any) -> None:
+        return None
+
+    async def go(callback: Any) -> Any:
+        async with Client(build_server()) as client:
+            result = await client.session.call_tool(
+                "cwms_search_places",
+                {"query": "x", "office": ["SWT", "MVS"]},
+                progress_callback=callback,
+            )
+            return result.structured_content
+
+    quiet = asyncio.run(go(None))
+    assert sent == []
+    loud = asyncio.run(go(ignore))
+    assert len(sent) == 2  # the spy does see notifications
+    assert quiet == loud
+
+
+def test_a_structured_error_follows_its_milestones(monkeypatch) -> None:
+    def search(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        raise CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "down", temporary=True)
+
+    monkeypatch.setattr(places.locations, "search", search)
+    out, seen = _call_with_progress("cwms_search_places", {"query": "x", "office": "SWT"})
+    assert out["error"]["code"] == "upstream_error"
+    assert len(seen) <= 1
+
+
+@pytest.mark.parametrize("count", [1, 9, 10, 11, 32, 250])
+def test_notifications_fit_the_transport_buffer(count, monkeypatch) -> None:
+    """More than the SDK buffers would let one stalled client block its whole session."""
+    assert MAX_NOTIFICATIONS + 1 < REQUEST_STREAM_BUFFER_SIZE
+    names = [f"S1-D{i},0ft" for i in range(count)]
+    _profile(monkeypatch, dict.fromkeys(names, 1.0))
+    _, seen = _call_with_progress(
+        "cwms_get_profile", {"office": "SWT", "name": "S1", "parameter": "Temp-Water"}
+    )
+    assert len(seen) == min(count, MAX_NOTIFICATIONS)
+    assert seen[-1][:2] == (count, count)
+    assert [s[0] for s in seen] == sorted({s[0] for s in seen})
 
 
 def test_a_failing_sender_never_replaces_the_result(monkeypatch) -> None:

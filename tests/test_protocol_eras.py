@@ -191,14 +191,9 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def http_server():
-    port = _free_port()
-    proc = subprocess.Popen(
-        _serve_argv("--transport", "streamable-http", "--host", "127.0.0.1", "--port", str(port)),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+def _run_http_server(argv: list[str], port: int, env: dict[str, str] | None = None):
+    """Yield the URL of a server subprocess once it accepts connections, then stop it."""
+    proc = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         with socket.socket() as s:
@@ -213,9 +208,58 @@ def http_server():
     proc.wait(timeout=10)
 
 
+@pytest.fixture(scope="module")
+def http_server():
+    port = _free_port()
+    argv = _serve_argv("--transport", "streamable-http", "--host", "127.0.0.1", "--port", str(port))
+    yield from _run_http_server(argv, port)
+
+
 @pytest.mark.parametrize(("mode", "version"), ERAS)
 async def test_streamable_http_serves_same_contract(
     http_server: str, mode: str, version: str, in_memory: dict
 ) -> None:
     async with Client(StreamableHttpTransport(http_server), mode=mode) as client:
         assert await _snapshot(client, version) == in_memory
+
+
+#: The real server with its one upstream read stubbed, so progress needs no network.
+_STUBBED_SERVER = """
+import sys
+from cwms_tools.core import publishers_index as p
+from cwms_tools.mcp.server import build_server
+p._gather_ts_ids = lambda *a, **k: []
+p.offices_mod.require_known_office = str
+build_server().run(transport="streamable-http", host="127.0.0.1", port=int(sys.argv[1]))
+"""
+
+
+@pytest.fixture(scope="module")
+def stubbed_http_server(tmp_path_factory: pytest.TempPathFactory):
+    port = _free_port()
+    cache = str(tmp_path_factory.mktemp("cache"))
+    yield from _run_http_server(
+        [sys.executable, "-c", _STUBBED_SERVER, str(port)],
+        port,
+        env={**os.environ, "CWMS_TOOLS_CACHE_DIR": cache},
+    )
+
+
+@pytest.mark.parametrize(("mode", "version"), ERAS)
+async def test_streamable_http_delivers_progress_in_order(
+    stubbed_http_server: str, mode: str, version: str
+) -> None:
+    seen: list[tuple[float, float | None]] = []
+
+    async def on_progress(done: float, total: float | None, message: str | None) -> None:
+        seen.append((done, total))
+
+    async with Client(StreamableHttpTransport(stubbed_http_server), mode=mode) as client:
+        assert client.protocol_version == version
+        args = {"parameter": "Elev", "offices": ["SWT", "MVS", "NWDM"]}
+        result = await client.call_tool(
+            "cwms_publishers_for_parameter", args, progress_handler=on_progress
+        )
+        await anyio.sleep(0.1)
+    assert not result.is_error
+    assert seen == [(1, 3), (2, 3), (3, 3)]

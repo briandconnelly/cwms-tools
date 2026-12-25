@@ -414,9 +414,12 @@ def _shorter_query(query: str) -> str | None:
     """A shorter fragment of a multi-word `query` worth trying, or None.
 
     The first run of words that are not generic ("Fort Peck Dam Montana" -> "Fort Peck").
-    When that is the whole query, its last word goes ("Foss Oklahoma" -> "Foss").
+    When that is the whole query, its last word goes ("Foss Oklahoma" -> "Foss"). Spaces
+    count in a match, so a query with extra ones is first retried without them.
     """
     words = query.split()
+    if words and " ".join(words) != query:
+        return " ".join(words)
 
     def generic(word: str) -> bool:
         return word.casefold().strip(".,;:()'\"&") in _GENERIC_WORDS | {""}
@@ -446,8 +449,8 @@ def _query_hint(
     hint = {
         "reason": "multi_word_no_match",
         "message": (
-            "No name or description in the offices searched has these words together in this "
-            "order. Try the shorter `arguments.query` before searching other offices."
+            "No name or description in the offices searched contains this exact phrase. Try the "
+            "shorter `arguments.query` before searching other offices."
         ),
         "tool": "cwms_search_places",
         "arguments": {"query": shorter, **{k: v for k, v in scope.items() if v is not None}},
@@ -1478,11 +1481,7 @@ def browse_region(
         response["kind"] = norm_kind
         # Counted before the other filters: a kind the office has, but not in this
         # state or box, is not a wrong `kind` (#303).
-        kinds = Counter(
-            k.strip().upper()
-            for r in enriched
-            if isinstance((k := r.get("location_kind")), str) and k.strip()
-        )
+        kinds = Counter(k for r in enriched if (k := _row_kind(r)))
         if norm_kind not in kinds and kinds:
             response["kinds_available"] = dict(sorted(kinds.items()))
     if has_more:
@@ -1507,6 +1506,12 @@ def _normalize_kind(kind: str | None) -> str | None:
             reason="Pass a location kind, or omit kind to browse every kind.",
         )
     return norm
+
+
+def _row_kind(row: dict[str, Any]) -> str | None:
+    """A row's location kind, normalized as `_normalize_kind` does the filter."""
+    kind = row.get("location_kind")
+    return (kind.strip().upper() or None) if isinstance(kind, str) else None
 
 
 def _browse_request_hash(
@@ -1542,9 +1547,7 @@ def _filter_browse_rows(
 
     if kind is not None:
         # `kind` is already normalized (uppercased); rows with no kind never match.
-        rows = [
-            r for r in rows if isinstance((k := r.get("location_kind")), str) and k.upper() == kind
-        ]
+        rows = [r for r in rows if _row_kind(r) == kind]
 
     if bbox is not None:
         geopoints = [

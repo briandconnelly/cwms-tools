@@ -184,7 +184,7 @@ A search over many uncached offices, a long history or a deep profile can take 1
 more. Each call has one overall time budget, `CWMS_TOOLS_DEADLINE` (60 seconds by default).
 
 If the client sends a progress token, `cwms_search_places` and
-`cwms_publishers_for_parameter` report each office, and `cwms_get_profile` each sensor.
+`cwms_publishers_for_parameter` report offices, and `cwms_get_profile` sensors, in at most 10 notifications per call.
 `cwms_get_history` has no milestones to report. Nothing is sent without a
 token, or after the result. The CLI reports no progress.
 

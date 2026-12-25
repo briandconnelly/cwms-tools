@@ -214,7 +214,7 @@ def _later(a: str | None, b: Any) -> str | None:
 
 
 def _instant(raw: Any) -> datetime | None:
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or "T" not in raw:  # a date alone names no instant
         return None
     try:
         parsed = datetime.fromisoformat(raw)
