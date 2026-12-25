@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -153,7 +153,7 @@ def test_an_empty_window_is_an_empty_success() -> None:
         ({"total": None}, "upstream_error"),
         ({"total": True}, "upstream_error"),
         ({"total": -1}, "upstream_error"),
-        ({"total": "absent", "next-page": "c"}, "usage_error"),
+        ({"total": "absent", "next-page": "c"}, "upstream_error"),  # size unknown
         ({"total": 101}, "usage_error"),
         ({"total": "absent"}, None),  # a mirror without `total`
     ],
@@ -170,6 +170,7 @@ def test_an_incomplete_page_is_never_summarized_as_complete(
     else:
         assert out["error"]["code"] == code
         assert out["error"]["temporary"] is (code == "upstream_error")
+        assert "window" in out["error"]["details"]["reason"]  # says what to change
 
 
 def test_rows_beyond_the_requested_page_size_are_refused(monkeypatch) -> None:
@@ -325,12 +326,33 @@ def test_a_tie_that_exactly_fills_a_page_is_returned(monkeypatch, detail) -> Non
 
 
 @DETAILS
-def test_points_that_cannot_be_paged_to_are_an_error(monkeypatch, detail) -> None:
-    _limits(monkeypatch, raw=3)
-    rows = [[round((T0 + i * MINUTE).timestamp() * 1000), 1.0, 0] for i in range(4)]
-    with FakeCda([], values=[*rows, ["bad", 1.0, 0]], total=5):
+@ROLLUPS
+@pytest.mark.parametrize("stamp", ["bad", None, float("inf")])
+def test_a_row_with_an_unusable_timestamp_is_an_error(detail, rollup, stamp) -> None:
+    """Dropping it would leave a summary that silently misses a sample."""
+    rows = [[round(T0.timestamp() * 1000), 1.0, 0], [stamp, 9.0, 0]]
+    with FakeCda([], values=rows, total=2):
+        out = read_history(detail, iso(T0), iso(T0 + timedelta(hours=1)), rollup)
+    assert out["error"]["code"] == "upstream_error"
+
+
+@DETAILS
+def test_a_continuation_never_moves_backward(monkeypatch, detail) -> None:
+    """Rows from before the window would otherwise yield a `next_begin` before `begin`."""
+    _limits(monkeypatch, raw=2)
+    rows = [[round((T0 - i * MINUTE).timestamp() * 1000), 1.0, 0] for i in range(4, 0, -1)]
+    with FakeCda([], values=rows, total=4):
         out = read_history(detail, iso(T0), iso(T0 + timedelta(hours=1)))
     assert out["error"]["code"] == "upstream_error"
+
+
+def test_no_daily_retry_for_an_offset_a_rollup_rejects(monkeypatch) -> None:
+    _limits(monkeypatch, raw=2)
+    begin = T0.astimezone(timezone(timedelta(hours=1, seconds=30)))
+    points = [{"timestamp": iso(T0), "value": 1.0}] * 3
+    with pytest.raises(CwmsToolsError) as exc:
+        values._cap_raw_points(points, begin=begin, end=T0 + timedelta(days=1))
+    assert exc.value.repair_intent is None
 
 
 def test_ties_count_in_summary_and_buckets_with_the_last_listed_as_last() -> None:

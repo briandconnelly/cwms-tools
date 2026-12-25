@@ -521,7 +521,7 @@ def _seasonal_value(
     endpoint = f"/levels/{level_id}/timeseries"
     operation = f"seasonal level value for {office}/{level_id}"
     if unit.upper() in {"EN", "SI"}:
-        # Reached when CDA omits the observation's unit, so nothing names a real one.
+        # `values._resolve_raw` never gets here without a unit; this guards direct callers.
         raise CwmsToolsError.of(
             ErrorCode.UPSTREAM_ERROR,
             f"No {operation}: it needs a unit such as 'ft', but only the unit system "

@@ -93,7 +93,7 @@ def get(
         typer.Option(
             "--with-status/--no-status",
             help=(
-                "Classify the observation against the applicable CWMS Location "
+                "Classify the value against the applicable CWMS Location "
                 "Levels. OFF by default. The lookup is a paged /levels listing (every "
                 "page is read) plus one read per level (observed ~1.5 s on SWT/FOSS; large offices "
                 "often hit the 8 s budget): on timeout "
@@ -303,8 +303,8 @@ def history(
     response cap (5,000 points under `--rollup raw`) trims `values`; continue
     via `next_begin` until `truncated` is false. `summary` still covers the
     full window. For trend questions, read `summary` or pass
-    `--rollup hourly|daily` for a compact per-bucket view of the full window
-    in one call. Points sharing a timestamp are never split across responses.
+    `--rollup hourly|daily` for a compact per-bucket view of the full window.
+    Points sharing a timestamp are never split across responses.
 
     A window over 400,000 points, or needing over 5,000 buckets, exits 2 with
     `usage_error` and no partial result: split it, or go from hourly to daily.

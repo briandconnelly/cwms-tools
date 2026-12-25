@@ -12,6 +12,9 @@ from typing import Any
 #: `EN`/`SI` name unit systems, not units: `EN` can mean ft, cfs or degF.
 UNIT_SYSTEMS = frozenset({"en", "si"})
 
+#: Labels that say the unit is not known; two of them agreeing proves nothing.
+_PLACEHOLDERS = frozenset({"unknown", "undefined", "none", "null"})
+
 #: Spellings of one unit, copied from CDA's `GET /units` (read 2026-12-24), for the units
 #: CWMS levels commonly use. Matched case-insensitively: in that listing no spelling,
 #: casefolded, belongs to two units. Other units must match exactly.
@@ -37,11 +40,11 @@ _ALIASES: tuple[frozenset[str], ...] = tuple(
 
 
 def physical_unit(raw: Any) -> str | None:
-    """`raw` as a usable unit, or None when missing, blank or only a unit system."""
+    """`raw` as a usable unit, or None when missing, blank, a placeholder or a unit system."""
     if not isinstance(raw, str):
         return None
     unit = raw.strip()
-    return unit if unit and unit.casefold() not in UNIT_SYSTEMS else None
+    return unit if unit and unit.casefold() not in UNIT_SYSTEMS | _PLACEHOLDERS else None
 
 
 def same_unit(a: Any, b: Any) -> bool:

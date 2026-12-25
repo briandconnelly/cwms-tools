@@ -708,7 +708,9 @@ Conceptual queries:
 3. **Find the publisher for X at this location.** Enumerate
    timeseries; pick the one matching parameter X with the most
    trusted publisher (`Best-*` over `Raw-*`, `*-REV` over `*-RAW`).
-4. **Fetch the latest value.** Read the most recent point.
+4. **Fetch the latest value.** Read the most recent point. A series can
+   hold computed or forecast values (§4.5); neither the parameter nor the
+   publisher rank proves it is observed.
 5. *(Ideally)* Pull associated location levels and add context.
 
 Naïve round-trips: 4–5. With a well-designed tool: 1.
@@ -740,7 +742,8 @@ virtual levels don't need client-side branching:
    (e.g. "above top of conservation pool", "below action stage").
 
 *Caveat:* pass a real unit such as `ft`, not `EN`, to that endpoint
-(see §8).
+(see §8), and compare only when the observation and the level both report
+the same unit. A threshold that cannot be compared leaves the status unknown.
 
 ### 9.4 "What's the forecast?"
 
@@ -824,14 +827,16 @@ immediately knows which carry data."
 
 The single most useful tool shape is "current value + applicable
 thresholds + classification." The `/levels/{id}/timeseries` endpoint
-already does the heavy lifting of normalizing level varieties; what's
-missing is a tool that:
+already does the heavy lifting of normalizing level varieties. The tool
+on top of it:
 
 1. Lists location levels matching the parameter at the location, following
    every page (an incomplete listing must fail the lookup, not classify)
 2. Converts each to a timeseries over the request window
-3. Fetches the observation timeseries over the same window
-4. Returns a joined response with observation, threshold bands, and a
+3. Fetches the value timeseries over the same window
+4. Checks that both sides report the same unit, and leaves a threshold
+   unresolved when they do not
+5. Returns a joined response with the value, threshold bands, and a
    classification label
 
 ### 10.4 Publisher-aware search

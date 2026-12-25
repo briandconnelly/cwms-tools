@@ -67,8 +67,10 @@ cwms-tools --machine value history NWDM/FTPK/Elev \
 ```
 
 `next_begin` is the first instant that did not fit. Points that share a timestamp always
-arrive together, so a page can hold slightly fewer than 5,000 points. If one timestamp has
-more points than a page holds, the call fails with `usage_error`; use a rollup.
+arrive together, so a page can hold slightly fewer than 5,000 points. If the points at one
+timestamp do not fit on a page, or the last page cannot be split before the window end, the
+call fails with `usage_error`; use a rollup. Following `next_begin` recovers every value;
+CDA may trim null points at the edges of each window.
 
 Each response's `summary` and `value_count` cover the whole window it asked for, not just
 the points returned. When you follow `next_begin`, use the first response's summary.
@@ -94,9 +96,13 @@ error on that sensor.
 ### Threshold units
 
 `value get --with-status` compares a value with a threshold only when both report the same
-unit. It never converts. Other thresholds are listed in `thresholds_unresolved` with reason
-`unit_mismatch`. If no threshold could be compared, `level_lookup_status` is `unresolved`
-and `status_class` is `unknown`.
+unit. It never converts. A threshold in another or a missing unit is listed in
+`thresholds_unresolved` with reason `unit_mismatch`, and with its value and unit if it was
+read. `status_class` is then `unknown`. `level_lookup_status` is:
+
+- `partial` if some other threshold could be compared;
+- `lookup_failed` if none could, and at least one threshold read failed upstream;
+- `unresolved` if none could, and no read failed.
 
 ## MCP
 

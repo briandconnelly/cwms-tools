@@ -165,8 +165,11 @@ def test_an_unusable_row_is_an_upstream_error_not_a_dropped_point(detail, row) -
     assert out["error"]["temporary"] is True
 
 
-def test_an_infinite_timestamp_is_unknown_not_a_crash() -> None:
-    assert timeseries._ms_to_rfc3339(float("inf")) is None
+@DETAILS
+def test_a_latest_read_does_not_skip_a_row_with_an_unusable_timestamp(detail) -> None:
+    """That row may be the newest one, so an older reading cannot be called the latest."""
+    out = _value(detail, [*_rows([7.0]), [float("inf"), "NaN", 0]])
+    assert out["error"]["code"] == "upstream_error"
 
 
 @DETAILS

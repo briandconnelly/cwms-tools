@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `cwms_get_value` with `with_status` no longer compares numbers in different or unknown
   units. A 20 ft reading was reported as 10 above a 10 m flood level. Such thresholds are
-  now in `thresholds_unresolved` with reason `unit_mismatch`, their value and unit (#277).
+  now in `thresholds_unresolved` with reason `unit_mismatch`, and with their value and
+  unit when the reading itself has a unit (#277).
 - Following `next_begin` no longer loses points that share a timestamp at the 5,000-point
   boundary. `next_begin` is now the first instant left out instead of one millisecond
   after the last point returned (#279).
@@ -45,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enter a calculation. History returns them as null with `malformed: true` and a
   `malformed_count`. A malformed latest value is an `upstream_error`, and a malformed
   threshold is unresolved (#280).
-- An unreadable row in a `/timeseries` response is an `upstream_error` instead of a
+- A `/timeseries` row that is malformed or has an unreadable timestamp is an `upstream_error` instead of a
   silently dropped point (#280). So is a history response that holds fewer rows than it
   reports (#278).
 - The `window_hours` error names a history command that exists, with its real arguments,

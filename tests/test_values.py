@@ -439,7 +439,7 @@ def test_get_history_raw_cap_sorts_out_of_order_points_before_capping(
 ) -> None:
     """`_cap_raw_points` sorts by timestamp before slicing, so an
     out-of-order upstream response still keeps the genuinely-earliest N
-    points and derives `next_begin` from the true last-kept point — a naive
+    points and derives `next_begin` from the first point left out — a naive
     positional slice could otherwise skip a point permanently (#66)."""
     monkeypatch.setattr(
         values.timeseries,

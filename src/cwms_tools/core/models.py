@@ -663,10 +663,10 @@ class HistorySummary(CompactDumpMixin, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     count: int = Field(
-        description="Observations with both a numeric value and a timestamp (others excluded).",
+        description="Points with a finite value (others excluded).",
     )
-    first: float = Field(description="Earliest observation by timestamp.")
-    last: float = Field(description="Latest observation by timestamp.")
+    first: float = Field(description="Earliest value by timestamp.")
+    last: float = Field(description="Latest value by timestamp.")
     min: float
     max: float
     mean: float
@@ -688,7 +688,7 @@ class HistoryBucket(CompactDumpMixin, BaseModel):
     max: float
     mean: float
     count: int = Field(
-        description="Observations in this bucket (numeric value + parseable timestamp).",
+        description="Points in this bucket with a finite value.",
     )
 
 
@@ -714,8 +714,8 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
         description=(
             "The applied rollup; the server never changes it. 'raw' (points in "
             "`values`, capped at 5,000 — see `truncated`) or 'hourly'/'daily' "
-            "(aggregates in `buckets`; use these for windows longer than about "
-            "two days)."
+            "(aggregates in `buckets`, at most 5,000; use these for windows longer "
+            "than about two days)."
         ),
     )
     summary: HistorySummary | None = Field(
@@ -761,7 +761,7 @@ class HistoryResponse(CompactDumpMixin, BaseModel):
         default=None,
         description=(
             "When `truncated`, the RFC3339 `begin` for the next request to "
-            "continue with no gap/dup: the first instant left out. Points sharing a "
+            "continue with no value lost or repeated: the first instant left out. Points sharing a "
             "timestamp stay on one page. Omitted otherwise."
         ),
     )

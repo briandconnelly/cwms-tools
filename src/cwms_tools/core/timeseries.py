@@ -106,14 +106,17 @@ def _fetch_one_page(
         value=ts_id,
     )
     rows = len(payload["values"])
+    # A mirror may omit `total`. The transfer itself is bounded only as far as the server
+    # honors `page-size`; the checks below bound what is normalized and aggregated.
     total = payload.get("total", rows)
     more = payload.get("next-page") is not None
     if type(total) is not int or total < 0:
         raise _incomplete_window_error(ts_id, f"its row total is malformed ({total!r:.40})")
-    if max(total, rows) > max_points or (more and "total" not in payload):
+    if max(total, rows) > max_points:
         raise _too_many_points_error(begin, end, total=max(total, rows), max_points=max_points)
     if more or total != rows:
-        raise _incomplete_window_error(ts_id, f"it holds {rows} of {total} rows")
+        of = f"{total}" if "total" in payload else "an unreported number of"
+        raise _incomplete_window_error(ts_id, f"it holds {rows} of {of} rows")
     return payload
 
 
@@ -123,6 +126,7 @@ def _incomplete_window_error(ts_id: str, why: str) -> CwmsToolsError:
         f"timeseries fetch: the upstream page for /timeseries is unusable: {why}.",
         field="ts_id",
         value=ts_id,
+        reason="Retry. If it fails again, the server may cap its pages: use a shorter window.",
         endpoints_called=["/timeseries"],
         temporary=True,
     )
@@ -131,17 +135,15 @@ def _incomplete_window_error(ts_id: str, why: str) -> CwmsToolsError:
 def _too_many_points_error(
     begin: datetime, end: datetime, *, total: int, max_points: int
 ) -> CwmsToolsError:
-    count = f"{total:,}" if total > max_points else f"more than {max_points:,}"
+    days = (end - begin) * (max_points / total) / timedelta(days=1)
     reason = (
         "Nothing was summarized. Split the window into shorter ones and read each; a rollup "
-        "does not help, because it reads the same points."
+        "does not help, because it reads the same points. At this window's average density, "
+        f"about {days:.3g} days fit in one read."
     )
-    if total > max_points:
-        days = (end - begin) * (max_points / total) / timedelta(days=1)
-        reason += f" At this window's average density, about {days:.3g} days fit in one read."
     return CwmsToolsError.of(
         ErrorCode.USAGE_ERROR,
-        f"The window holds {count} points; one history read covers at most {max_points:,}.",
+        f"The window holds {total:,} points; one history read covers at most {max_points:,}.",
         reason=reason,
         endpoints_called=["/timeseries"],
     )
@@ -154,7 +156,7 @@ def fetch_latest(
     window: timedelta = timedelta(hours=24),
     unit: str = "EN",
 ) -> dict[str, Any]:
-    """Fetch the most recent observation in the last `window`.
+    """Fetch the most recent sample in the last `window`.
 
     `latest` is the highest-timestamp row that is not null, or None if the window holds
     none. When that row's value is malformed (#280) this raises `upstream_error`: an
@@ -334,7 +336,8 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     present but not a finite number becomes null and the point carries
     `malformed: True`, so it stays distinct from a genuine null (#280).
 
-    A row that is not `[date, value, ...]` raises: dropping it would hide data loss.
+    A row that is not `[date, value, ...]` with a readable date raises: it cannot be
+    placed in time, so dropping it could hide the latest sample or a gap in a summary.
     """
     raw_values = payload.get("values")
     if not isinstance(raw_values, list):
@@ -343,7 +346,8 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     col_names = [c.get("name") for c in cols if isinstance(c, dict)]
     out: list[dict[str, Any]] = []
     for row in raw_values:
-        if not isinstance(row, list) or len(row) < 2:
+        timestamp = _ms_to_rfc3339(row[0]) if isinstance(row, list) and row else None
+        if timestamp is None or len(row) < 2:
             raise CwmsToolsError.of(
                 ErrorCode.UPSTREAM_ERROR,
                 "timeseries fetch: upstream returned a malformed row for /timeseries.",
@@ -354,7 +358,7 @@ def _values_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
         quality = row[2] if len(row) > 2 else None
         _ = col_names  # reserved for future column-aware decoding
         point: dict[str, Any] = {
-            "timestamp": _ms_to_rfc3339(row[0]),
+            "timestamp": timestamp,
             "value": value,
             # Not an integer code: unknown quality, which null already means.
             "quality": quality if type(quality) is int else None,

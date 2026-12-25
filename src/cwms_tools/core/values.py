@@ -96,9 +96,10 @@ def get_value(
       incomplete data is never reported); the resolved thresholds stay in
       `thresholds_active` so a crossed one is still visible, and
       `thresholds_unresolved` names the rest with a reason each.
-    - `"unresolved"`: levels apply and at least one carries a number, but none could be
-      compared because its unit or the observation's is missing or they differ
-      (`thresholds_unresolved` reason `unit_mismatch`, #277). Units are never converted.
+    - `"unresolved"`: levels apply but none could be compared, at least one because its
+      unit or the observation's is missing or they differ (`thresholds_unresolved` reason
+      `unit_mismatch`, #277). Units are never converted. When the observation has no unit
+      the levels are not read, so no entry carries a value.
     - `"no_levels"`: the listing succeeded, nothing resolved and no level read
       failed upstream (none defined, or none carries a finite number);
       `thresholds_unresolved` may be non-empty. Retrying will not change it.
@@ -358,7 +359,7 @@ def _profile_entry(
     window: timedelta,
     unit: str,
 ) -> dict[str, Any]:
-    """One profile row: depth metadata plus the sensor's latest observation.
+    """One profile row: depth metadata plus the sensor's latest value.
 
     A per-sensor failure degrades to `value: null` with an `error` code rather
     than failing the whole profile, so one dead sensor doesn't sink the read.
@@ -588,7 +589,8 @@ def _cap_raw_points(
 
     Points sharing a timestamp are all kept and never split across pages (#279): the
     page ends before the first instant that does not fit whole, and `next_begin` is that
-    instant, so following it returns every remaining point exactly once. `next_begin` is
+    instant, so following it returns every remaining value exactly once (null padding at
+    a window edge may be trimmed upstream). `next_begin` is
     None when nothing was cut.
 
     The window end is inclusive but a window may not be empty, so `next_begin` must be
@@ -618,17 +620,29 @@ def _cap_raw_points(
             "points that share a timestamp.",
             field="rollup",
             value="raw",
-            reason="Use a rollup, which aggregates every point.",
+            reason="Use a rollup, which aggregates every point. Its begin offset must be whole "
+            "minutes.",
             repair_intent=_daily_rollup_intent(begin, end),
             endpoints_called=["/timeseries"],
         )
     first_left = _parse_point_timestamp(ordered[cut])
     assert first_left is not None  # every timestamp parsed, checked above
+    if first_left <= begin:
+        raise CwmsToolsError.of(
+            ErrorCode.UPSTREAM_ERROR,
+            "Upstream returned points from before the requested window, so no continuation "
+            "can be offered.",
+            reason="Retry, or use a shorter window.",
+            endpoints_called=["/timeseries"],
+            temporary=True,
+        )
     return ordered[:cut], first_left.isoformat().replace("+00:00", "Z")
 
 
 def _daily_rollup_intent(begin: datetime, end: datetime) -> RepairIntent | None:
-    """Retry with `rollup='daily'`, only when that cannot exceed the bucket cap itself."""
+    """Retry with `rollup='daily'`, only when that request cannot be refused itself."""
+    if (begin.utcoffset() or timedelta(0)) % timedelta(minutes=1):
+        return None  # see `_bucket_timezone`
     if (end - begin).days + 2 > MAX_HISTORY_BUCKETS:
         return None
     return RepairIntent("aggregate_by_day", {"rollup": Rollup.DAILY.value})
@@ -657,9 +671,9 @@ def _raw_cap_truncation_hint(returned: int) -> str:
     """Build the `truncation_hint` for a raw-mode response the local cap trimmed."""
     return (
         f"returned the first {returned:,} raw points (cap {MAX_RAW_HISTORY_POINTS:,}); retry "
-        "with begin_iso=<next_begin> to continue, or set "
-        "rollup='hourly'/'daily' for a compact per-bucket summary of the "
-        "full requested window in one call."
+        "with `next_begin` as the new begin (MCP begin_iso, CLI --begin) to continue, or set "
+        "rollup='hourly'/'daily' for per-bucket aggregates of the full requested window "
+        f"(at most {MAX_HISTORY_BUCKETS:,} buckets)."
     )
 
 
@@ -919,7 +933,7 @@ def _resolve_thresholds_with_timeout(
     level_lookup_temporary)`.
     `level_lookup_status` is one of: `computed` (every applicable level resolved),
     `partial` (some did not: class is forced to `unknown`), `timed_out`, `unresolved`
-    (levels carry numbers but none is in the observation's unit), `no_levels`
+    (levels apply but none is known to be in the observation's unit), `no_levels`
     (listing succeeded, nothing resolved, no upstream failure) or `lookup_failed`
     (listing failed or was incomplete, or nothing resolved and at least one read failed
     upstream; the
