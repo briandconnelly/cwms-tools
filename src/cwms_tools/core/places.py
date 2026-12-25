@@ -1213,8 +1213,8 @@ def browse_region(
 
     `limit` is the page size: 1 to `MAX_PAGE_LIMIT`, default 50. An integer
     out of range is `invalid_field` (#232). It bounds the response, not the work
-    behind it: every page enriches and sorts the whole office again, from
-    cached catalogs when they are still fresh. When rows remain the
+    behind it: every page enriches the whole office and sorts all its matches
+    again, from cached catalogs when they are still fresh. When rows remain the
     response carries `has_more: true`, `total_count`, `next_cursor`, and a
     `truncation_hint`. `truncated` stays `false`: every row beyond `limit` is
     still reachable via `next_cursor`, so it's never "unrecoverable" for this
