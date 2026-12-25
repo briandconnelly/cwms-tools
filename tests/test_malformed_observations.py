@@ -166,9 +166,10 @@ def test_an_unusable_row_is_an_upstream_error_not_a_dropped_point(detail, row) -
 
 
 @DETAILS
-def test_a_latest_read_does_not_skip_a_row_with_an_unusable_timestamp(detail) -> None:
+@pytest.mark.parametrize("stamp", [float("inf"), True, None])
+def test_a_latest_read_does_not_skip_a_row_with_an_unusable_timestamp(detail, stamp) -> None:
     """That row may be the newest one, so an older reading cannot be called the latest."""
-    out = _value(detail, [*_rows([7.0]), [float("inf"), "NaN", 0]])
+    out = _value(detail, [*_rows([7.0]), [stamp, "NaN", 0]])
     assert out["error"]["code"] == "upstream_error"
 
 
