@@ -243,6 +243,31 @@ def test_local_ts_id_check_makes_no_upstream_call() -> None:
         assert len(mocked.calls) == 0
 
 
+def test_exact_ts_id_miss_in_a_stale_catalog_is_checked_again() -> None:
+    """The ts catalog is cached for hours: a newer series is not "unpublished"."""
+    with responses.RequestsMock() as mocked:
+        for ids in ([TS_ID], [TS_ID, OTHER]):
+            mocked.add(
+                responses.GET,
+                f"{API_ROOT}catalog/TIMESERIES",
+                json={"entries": [{"name": t} for t in ids]},
+            )
+        assert timeseries.select_series("SWT", "FOSS", "Elev").ts_id == TS_ID
+        chosen = timeseries.select_series("SWT", "FOSS", "Elev", ts_id=OTHER)
+        assert chosen == timeseries.SelectedSeries(OTHER)
+        # The fresh catalog replaced the stale one, so the next read needs no new request.
+        assert timeseries.select_series("SWT", "FOSS", "Elev", ts_id=OTHER) == chosen
+        assert len(mocked.calls) == 2
+
+
+def test_malformed_catalog_ids_are_not_alternatives() -> None:
+    broken = "FOSS.Elev..1Hour.0.Raw-X"
+    out, _ = _reads("summary", None, catalog=(broken, TS_ID))
+    assert out["ts_id"] == TS_ID and "ts_id_alternatives_count" not in out
+    out, _ = _reads("summary", "FOSS.Elev.Inst.1Day.0.Gone", catalog=(broken, TS_ID))
+    assert broken not in out["error"]["details"]["reason"]
+
+
 def test_long_published_list_is_bounded_and_labelled() -> None:
     published = [f"FOSS.Elev.Inst.1Hour.0.P{i:02d}" for i in range(13)]
     err = timeseries._ts_id_not_found("SWT", "FOSS", "x", published)
@@ -519,6 +544,54 @@ def test_bad_limit_with_a_valid_scope_still_offers_a_retry_that_runs(monkeypatch
     out = mcp("cwms_search_places", {"query": "FOSS", "state": "OK", "limit": 0})
     repair = out["error"]["repair"]
     assert "results" in mcp(repair["tool"], repair["arguments"])
+
+
+def test_confirmed_data_leads_unchecked_matches_of_the_same_tier() -> None:
+    rows = [
+        _row("FOSS-A", 0, enrichment_incomplete="batch_limit"),
+        _row("FOSS-B", 0, data_at=["SENSOR"]),
+        _row("FOSS-C", 0),
+    ]
+    ranked = sorted(rows, key=lambda r: places._match_rank(r, "FOSS"))
+    assert [r["name"] for r in ranked] == ["FOSS-B", "FOSS-A", "FOSS-C"]
+
+
+@DETAILS
+def test_a_malformed_public_name_does_not_lose_the_office(detail) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        mocked.add(
+            responses.GET,
+            f"{API_ROOT}catalog/LOCATIONS",
+            json={
+                "entries": [
+                    {"office": "SWT", "name": "FOSS-Y", "public-name": 42},
+                    {"office": "SWT", "name": "FOSS", "public-name": "Foss Lake"},
+                ]
+            },
+        )
+        mocked.add(
+            responses.GET, f"{API_ROOT}catalog/TIMESERIES", json={"entries": [{"name": TS_ID}]}
+        )
+        out = cli(["place", "search", "FOSS", "-o", "SWT", "--detail", detail])
+        assert out == mcp(
+            "cwms_search_places", {"query": "FOSS", "office": "SWT", "detail": detail}
+        )
+    assert [(r["name"], r.get("public_name")) for r in out["results"]] == [
+        ("FOSS", "Foss Lake"),
+        ("FOSS-Y", None),
+    ]
+
+
+@DETAILS
+def test_search_hint_replay_keeps_the_detail_asked_for(detail, monkeypatch) -> None:
+    _stub_rows(monkeypatch, [_row("FOSS", co_located=["FOSS-X"])])
+    monkeypatch.setattr(places.offices, "cached_offices_for_locations", lambda: ["SWT"])
+    out = mcp("cwms_search_places", {"query": "FOSS", "detail": detail})
+    assert out == cli(["place", "search", "FOSS", "--detail", detail])
+    hint = out["repair_hint"]
+    assert hint["arguments"].get("detail") == ("full" if detail == "full" else None)
+    replay = mcp(hint["tool"], hint["arguments"])
+    assert ("co_located" in replay["results"][0]) is (detail == "full")
 
 
 # --- #299 / #304: publishers for a parameter --------------------------------------------

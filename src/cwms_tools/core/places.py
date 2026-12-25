@@ -445,16 +445,17 @@ def _is_usable(row: dict[str, Any]) -> bool:
     return row.get("parameter_count", 0) > 0 or bool(row.get("data_at"))
 
 
-def _match_rank(row: dict[str, Any], query: str) -> tuple[bool, int, int, str, str]:
+def _match_rank(row: dict[str, Any], query: str) -> tuple[bool, int, bool, int, str, str]:
     """Sort key: ghosts last, then exact catalog id, exact public name, partial match (#297).
 
     An exact match on a ghost never outranks data. A row whose data could not be checked
-    is not a known ghost, so it keeps its place. Ties keep the older order: most
-    parameters, then office and name.
+    is not a known ghost: it follows the usable rows of its own tier. Ties keep the
+    older order: most parameters, then office and name.
     """
-    ghost = not _is_usable(row) and not row.get("enrichment_incomplete")
+    unusable = not _is_usable(row)
+    ghost = unusable and not row.get("enrichment_incomplete")
     tier = catalog.match_tier(row["name"], row.get("public_name"), query)
-    return (ghost, tier, -row["parameter_count"], row["office_id"], row["name"])
+    return (ghost, tier, unusable, -row["parameter_count"], row["office_id"], row["name"])
 
 
 def _has_actionable_match(rows: list[dict[str, Any]]) -> bool:

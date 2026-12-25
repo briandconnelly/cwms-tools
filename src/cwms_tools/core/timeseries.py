@@ -197,7 +197,7 @@ def check_ts_id(ts_id: str, *, location: str, parameter: str) -> None:
     echoed (#285).
     """
     parts = publishers.parse_ts_id(ts_id)
-    if parts is None or not all(segment.strip() for segment in ts_id.split(".")):
+    if parts is None:
         raise CwmsToolsError.of(
             ErrorCode.INVALID_FIELD,
             "ts_id is not a six-segment timeseries id.",
@@ -267,7 +267,8 @@ def select_series(
     With `ts_id`, exactly that series or an error, never another one (#295). Otherwise
     the canonical (highest-ranked) one, with the number of candidates passed over.
 
-    One catalog fetch, three failure branches (#96/#163):
+    One catalog fetch (a second when `ts_id` is missing from it), three failure
+    branches (#96/#163):
     A. the location publishes other parameters -> `not_found` naming them, with
        a same-tool intent on the closest published code;
     B/C. the location has no timeseries -> first confirm the catalog row exists
@@ -284,6 +285,10 @@ def select_series(
     office-wide enrichment that builds the sibling repair (no repair, generic text).
     """
     ts_ids = catalog.ts_ids_for_location(office, location, use_cache=use_cache)
+    if ts_id is not None and use_cache and ts_id not in ts_ids:
+        # The catalog is cached for hours, so a series published since then is missing
+        # from it. Read it again before saying the id is not published.
+        ts_ids = catalog.ts_ids_for_location(office, location, use_cache=False)
     tsid = publishers.pick_canonical(ts_ids, parameter=parameter)
     if tsid is not None:
         published = sorted(

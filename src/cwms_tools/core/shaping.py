@@ -98,6 +98,11 @@ def shape_place_detail(payload: dict[str, Any], detail: Detail) -> dict[str, Any
         # loudly rather than omitting the row).
         pruned["results"] = [_shape_place_row(r, detail) for r in results]
     if detail is Detail.FULL:
+        hint = pruned.get("repair_hint")
+        if isinstance(hint, dict):
+            # A replayed search keeps the detail asked for; `summary` is the default.
+            arguments = {**hint["arguments"], "detail": detail.value}
+            pruned["repair_hint"] = {**hint, "arguments": arguments}
         return pruned
     loc = pruned.get("location")
     if isinstance(loc, dict):

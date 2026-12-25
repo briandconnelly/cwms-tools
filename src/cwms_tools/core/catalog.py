@@ -465,7 +465,7 @@ def enrich_locations(
         # likely answer unchecked (#297: FTPK, among 736 NWDM rows matching "FTPK").
         ranked = sorted(
             rows,
-            key=lambda r: match_tier(r["name"], r.get("public-name") or r.get("public_name"), like),
+            key=lambda r: match_tier(r["name"], _public_name(r), like),
         )
         ts_payload = _fetch_ts_batches(
             office_id, [r["name"] for r in ranked], incomplete, use_cache=use_cache
@@ -484,7 +484,7 @@ def enrich_locations(
         entry: dict[str, Any] = {
             "office_id": office_id,
             "name": name,
-            "public_name": r.get("public-name") or r.get("public_name"),
+            "public_name": _public_name(r),
             "location_kind": r.get("location-kind") or r.get("kind"),
             "latitude": r.get("latitude"),
             "longitude": r.get("longitude"),
@@ -560,6 +560,12 @@ def match_tier(name: str, public_name: str | None, query: str) -> int:
     if name.casefold() == wanted:
         return 0
     return 1 if (public_name or "").casefold() == wanted else 2
+
+
+def _public_name(row: dict[str, Any]) -> str | None:
+    """The row's public name; anything but text is missing, so it cannot fail the office."""
+    name = row.get("public-name") or row.get("public_name")
+    return name if isinstance(name, str) else None
 
 
 def _matches_like(row: dict[str, Any], needle: str) -> bool:
