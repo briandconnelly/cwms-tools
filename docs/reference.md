@@ -54,6 +54,13 @@ CURSOR=$(echo "$RESULT" | python -c "import sys,json; print(json.load(sys.stdin)
 cwms-tools --machine place search "Reservoir" --office NWDM --cursor "$CURSOR"
 ```
 
+`--limit` sets the page size: 1 to 200, default 50. Any other value is an `invalid_field`
+error; there is no unlimited option. The limit counts rows, not bytes. A row lists every
+co-located place, so in an office with hundreds of locations at one point (such as NWDM) a
+200-row page can reach about 3 MB. Use a smaller page there. A smaller limit does not make
+the first call faster, because each page needs the full match list ranked; that list is
+cached between pages.
+
 `value history` returns at most 5,000 raw points per response, so even a year of hourly data needs
 more than one call. When a response is cut short it sets `next_begin`. Pass it as `--begin` on the next call to continue the window without
 overlap or gap:

@@ -121,10 +121,9 @@ def search(
             "--limit",
             "-n",
             help=(
-                "Cap on the number of results (default 50). Broad searches "
+                "Results per page, 1 to 200 (default 50). Broad searches "
                 "like 'Temp String' on a big office can match hundreds of "
-                "rows; the cap keeps responses small. Pass `0` to return "
-                "every match (no cap). When the cap kicks in the response "
+                "rows. When more remain the response "
                 "carries `has_more: true`, `next_cursor`, and `total_count` "
                 "(fully pageable — `truncated` stays false)."
             ),
@@ -189,17 +188,6 @@ def search(
     `--parameter` sibling discovery are incomplete there, and unresolved barren rows
     may be missing from results and from `nearby_non_matching_count`.
     """
-    if limit < 0:
-        emit_error(
-            CwmsToolsError.of(
-                ErrorCode.USAGE_ERROR,
-                "--limit must be a non-negative integer.",
-                field="limit",
-                value=limit,
-                reason="Pass --limit 0 for no cap, or any non-negative integer.",
-            )
-        )
-    effective_limit = None if limit == 0 else limit
     # Typer passes repeatable Options as a list[str] (even when one value
     # was given). Collapse to a single string when only one office is
     # present, so the response's `office` field echoes the simpler shape.
@@ -216,7 +204,7 @@ def search(
             office=office_arg,
             state=state,
             parameter=parameter,
-            limit=effective_limit,
+            limit=limit,
             cursor=cursor,
         )
     except CwmsToolsError as err:

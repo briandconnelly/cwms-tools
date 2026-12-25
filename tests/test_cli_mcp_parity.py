@@ -337,7 +337,7 @@ BROWSE_REGION = {
         "has_more": False,
         "bbox": None,
         "state": None,
-        "limit": None,
+        "limit": 50,
         "next_cursor": None,
         "results": [
             {

@@ -8,6 +8,7 @@ import typer
 
 from cwms_tools.cli.render import (
     attach_ghost_office_repair,
+    attach_repair_intent,
     command_error_boundary,
     emit_error,
     emit_model,
@@ -100,9 +101,8 @@ def browse(
             "--limit",
             "-n",
             help=(
-                "Cap on the number of results (default 50). A no-filter browse of "
-                "a large office can return thousands of rows; the cap keeps the "
-                "response bounded. Pass `0` for no cap. When the cap kicks in the "
+                "Results per page, 1 to 200 (default 50). A no-filter browse of "
+                "a large office can match thousands of rows. When more remain the "
                 "response carries `has_more: true`, `total_count`, `next_cursor`, "
                 "and a `truncation_hint` (fully pageable — `truncated` stays false)."
             ),
@@ -131,16 +131,6 @@ def browse(
     (e.g. `GWLW_S1-D3,0ft`) carry a structured `depth: {value, unit}`
     (e.g. `{value: 3.0, unit: "ft"}`).
     """
-    if limit < 0:
-        emit_error(
-            CwmsToolsError.of(
-                ErrorCode.USAGE_ERROR,
-                "--limit must be a non-negative integer.",
-                field="limit",
-                value=limit,
-                reason="Pass --limit 0 for no cap, or any non-negative integer.",
-            )
-        )
     provided = [v for v in (south, west, north, east) if v is not None]
     if len(provided) not in {0, 4}:
         emit_error(
@@ -164,7 +154,7 @@ def browse(
             bbox=bbox,
             state=state,
             kind=kind,
-            limit=None if limit == 0 else limit,
+            limit=limit,
             cursor=cursor,
         )
     except CwmsToolsError as err:
@@ -180,6 +170,9 @@ def browse(
             repair_args["cursor"] = cursor
         # CLI repair must name the runnable command, not the MCP tool (#69).
         attach_ghost_office_repair(err, tool="cwms-tools region browse", args=repair_args)
+        attach_repair_intent(
+            err, tool="cwms-tools region browse", args={"office": office, **repair_args}
+        )
         emit_error(localize_repair(err))
     # `region browse` has no `--detail` toggle; it always emits the summary
     # shape, routed through the shared shaper so it stays in lockstep with the

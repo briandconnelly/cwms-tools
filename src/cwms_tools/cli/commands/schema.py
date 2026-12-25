@@ -203,7 +203,7 @@ def _commands() -> list[dict[str, Any]]:
                     ),
                 ),
                 _opt("--parameter", "string", help="Filter to a published parameter."),
-                _opt("--limit", "integer", default=50, help="Result cap; 0 = no cap."),
+                _opt("--limit", "integer", default=50, help="Results per page, 1 to 200."),
                 _opt("--cursor", "string", help="Pagination cursor from prior next_cursor."),
                 _opt("--detail", "string", default="summary", enum=["summary", "full"]),
             ],
@@ -218,7 +218,7 @@ def _commands() -> list[dict[str, Any]]:
             ),
             "notes": (
                 "Default --limit=50 caps result count to keep responses small "
-                "on broad queries; pass --limit=0 for no cap. Response carries "
+                "on broad queries; the maximum is 200, else `invalid_field`. Response carries "
                 "`has_more`/`next_cursor`/`total_count` when the cap is reached "
                 "(fully pageable — `truncated` stays false). A response with no "
                 "match that has data and no `repair_hint` carries `scope_note`: "
@@ -321,7 +321,7 @@ def _commands() -> list[dict[str, Any]]:
                         "PROJECT follows the catalog, not /projects."
                     ),
                 ),
-                _opt("--limit", "integer", default=50, help="Result cap; 0 = no cap."),
+                _opt("--limit", "integer", default=50, help="Results per page, 1 to 200."),
                 _opt("--cursor", "string", help="Pagination cursor from prior next_cursor."),
             ],
             "error_codes": _errs(
@@ -334,7 +334,7 @@ def _commands() -> list[dict[str, Any]]:
                 "wrapper_bug",
             ),
             "notes": (
-                "Default --limit=50 caps result count; pass --limit=0 for no cap. "
+                "Default --limit=50 caps result count; the maximum is 200, else `invalid_field`. "
                 "Response carries `has_more`/`next_cursor`/`total_count`/"
                 "`truncation_hint` when capped (fully pageable — `truncated` "
                 "stays false)."

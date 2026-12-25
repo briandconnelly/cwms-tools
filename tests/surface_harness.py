@@ -57,7 +57,7 @@ def stub_series(mocked: responses.RequestsMock, body: dict[str, Any]) -> None:
 def cli(argv: list[str]) -> dict[str, Any]:
     result = _runner.invoke(app, ["--machine", *argv])
     out = strict_loads(result.stdout or result.stderr)
-    if "results" in out:  # the `value get` batch envelope
+    if argv[:2] == ["value", "get"] and "results" in out:  # its batch envelope
         item = out["results"][0]
         return item["data"] if item["ok"] else {"error": item["error"]}
     return out

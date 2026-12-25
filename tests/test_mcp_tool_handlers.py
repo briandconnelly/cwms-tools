@@ -250,14 +250,12 @@ def test_browse_region_handler_returns_ghost_office_for_nwo(configured) -> None:
 
 
 def test_browse_region_handler_rejects_negative_limit(configured) -> None:
-    """A negative limit must return the in-band usage_error envelope, not crash:
-    core raises a plain ValueError that `_safe` (CwmsToolsError-only) won't catch,
-    so the handler validates it up front."""
+    """A negative limit must return the in-band error envelope, not crash."""
     server = build_server()
     result = _call(server, "cwms_browse_region", {"office": "SWT", "limit": -1})
     payload = _branch(result.structured_content)
     assert payload["ok"] is False
-    assert payload["error"]["code"] == "usage_error"
+    assert payload["error"]["code"] == "invalid_field"
     assert payload["error"]["details"]["field"] == "limit"
 
 
@@ -286,7 +284,7 @@ def test_search_places_handler_rejects_negative_limit(configured) -> None:
     result = _call(server, "cwms_search_places", {"query": "x", "office": "SWT", "limit": -1})
     payload = _branch(result.structured_content)
     assert payload["ok"] is False
-    assert payload["error"]["code"] == "usage_error"
+    assert payload["error"]["code"] == "invalid_field"
     assert payload["error"]["details"]["field"] == "limit"
 
 
