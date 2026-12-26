@@ -18,6 +18,7 @@ and surface as plain protocol errors without the envelope.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -27,10 +28,12 @@ from mcp.types import TextContent
 from pydantic import Field
 
 from cwms_tools.core import (
+    batch,
     concurrency,
     deadline,
     offices,
     places,
+    progress,
     publishers_index,
     shaping,
     timeseries,
@@ -47,6 +50,7 @@ from cwms_tools.core.errors import (
 )
 from cwms_tools.core.geo import BBox, first_missing_bbox_field
 from cwms_tools.core.models import (
+    BatchItem,
     BrowseRegionResponse,
     DescribePlaceResponse,
     Detail,
@@ -58,6 +62,8 @@ from cwms_tools.core.models import (
     Rollup,
     SearchPlacesResponse,
     SourceMeta,
+    ValueRequest,
+    ValuesResponse,
     ValueWithContextResponse,
 )
 from cwms_tools.mcp.contract import canonical_fingerprint
@@ -66,6 +72,7 @@ from cwms_tools.mcp.progress import notifications
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import timedelta
 
     from fastmcp import FastMCP
 
@@ -582,6 +589,44 @@ def register_value_tools(mcp: FastMCP) -> None:
         annotations={
             "readOnlyHint": True,
             "openWorldHint": True,
+            "title": "Latest values at several places",
+        },
+        output_schema=iserror_output_schema(ValuesResponse),
+    )
+    @iserror_aware
+    async def cwms_get_values(
+        items: Annotated[
+            list[ValueRequest],
+            Field(
+                description="Places to read; each field as on `cwms_get_value`.",
+                min_length=1,
+                max_length=batch.MAX_ITEMS,
+            ),
+        ],
+        window_hours: Annotated[int, Field(json_schema_extra=_WINDOW_BOUNDS)] = 24,
+        unit: Literal["EN", "SI"] = "EN",
+        with_status: Annotated[bool, "Compare each value with its Location Levels."] = False,
+    ) -> ValuesResponse | ErrorRef:
+        """Latest values for up to 25 place/parameter items, e.g. to compare lakes.
+
+        Options are as on `cwms_get_value`; items are compact, so use that tool for one
+        value's full thresholds. One failed item does not fail the call: check `counts`,
+        and retry only failed items. Slow with `with_status`; items unfinished at the call
+        deadline (60 s by default) fail with a temporary error.
+        """
+        window = timeutil.window_from_hours(window_hours)
+        batch.check_items(items)
+        results = await _read_batch(
+            items, window=window, window_hours=window_hours, unit=unit, with_status=with_status
+        )
+        summary = batch.summarize(results, with_status=with_status)
+        summary["source"] = _source().model_dump(mode="json")
+        return ValuesResponse.model_validate(summary)
+
+    @mcp.tool(
+        annotations={
+            "readOnlyHint": True,
+            "openWorldHint": True,
             "title": "Windowed history",
         },
         output_schema=iserror_output_schema(HistoryResponse),
@@ -798,12 +843,58 @@ def register_publisher_tools(mcp: FastMCP) -> None:
 # `shaping.shape_*_detail(...)` directly.
 
 
+async def _read_batch(
+    items: list[ValueRequest], *, window: timedelta, window_hours: int, unit: str, with_status: bool
+) -> list[dict[str, Any]]:
+    """Read every item under one deadline; each result is a value or its own error (#300).
+
+    Every item is its own `run_sync` task, never nested in a worker, so one worker is
+    enough and a blocked item cannot hold back finished ones: at the deadline each
+    unfinished item gets the deadline error. `fanout_budget()` leaves workers for other calls.
+    """
+    gate = asyncio.Semaphore(concurrency.fanout_budget())
+
+    async def read(item: ValueRequest) -> dict[str, Any]:
+        call = {**item.model_dump(exclude_none=True), "window_hours": window_hours}
+        call |= {"unit": unit, "with_status": with_status}
+        try:
+            async with gate:
+                raw = await _safe(
+                    values.get_value,
+                    item.office,
+                    item.name,
+                    item.parameter,
+                    ts_id=item.ts_id,
+                    window=window,
+                    unit=unit,
+                    classify_against_levels=with_status,
+                    _repair_call=("cwms_get_value", call),
+                    _own_budget=False,
+                )
+            if isinstance(raw, ErrorRef):
+                return batch.error_item(item, raw.error)
+            shaped = batch.value_item(item, raw, with_status=with_status)
+            BatchItem.model_validate(shaped)  # e.g. an upstream unit that is not text
+        except Exception:  # a bug in one item must not discard the others
+            return batch.error_item(item, error_ref(unexpected_wrapper_error()).error)
+        else:
+            return shaped
+        finally:
+            progress.step()
+
+    with deadline.scope():
+        async with notifications():
+            progress.expect(len(items), "items read")
+            return list(await asyncio.gather(*(read(item) for item in items)))
+
+
 async def _safe(
     fn,
     *args,
     _repair_call: tuple[str, dict[str, Any]] | None = None,
     _field_names: dict[str, str] | None = None,
     _precheck: Callable[[], object] | None = None,
+    _own_budget: bool = True,
     **kwargs,
 ) -> dict[str, Any] | ErrorRef:
     """Run a sync core function on the bounded executor; surface known errors structured.
@@ -828,10 +919,14 @@ async def _safe(
 
     `_precheck` is argument validation to run before queueing, so a busy
     executor cannot time out a call that was never valid.
+
+    `_own_budget=False` runs under the deadline and progress of the enclosing batch call.
     """
     try:
         if _precheck is not None:
             _precheck()
+        if not _own_budget:
+            return await concurrency.run_sync(fn, *args, **kwargs)
         with deadline.scope():
             async with notifications():
                 return await concurrency.run_sync(fn, *args, **kwargs)

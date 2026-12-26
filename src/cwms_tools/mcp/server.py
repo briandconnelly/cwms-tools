@@ -76,8 +76,8 @@ Without resource support, call `cwms_get_overview_section` with `section_id='cap
 
 RULES
 - Place tools (`cwms_describe_place`, `cwms_list_parameters`, `cwms_get_value`, \
-`cwms_get_history`, `cwms_get_profile`) need an `office` code AND the case-sensitive \
-catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
+`cwms_get_history`, `cwms_get_profile`, and each item of `cwms_get_values`) need an \
+`office` code AND the case-sensitive catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
 - `parameter` codes are case-sensitive (Elev, Flow-In).
 - Check the returned `ts_id` and `publisher` before calling a value observed. The series is \
 chosen by parameter and publisher rank unless you pass an exact `ts_id`; whether it is \
@@ -87,7 +87,7 @@ observed, computed or forecast is not verified.
 ROUTING
 - Name only: `cwms_search_places` (gives office + catalog id), then `cwms_describe_place` or \
 `cwms_list_parameters`, then `cwms_get_value` / `cwms_get_history`.
-- Office, id and parameter known: `cwms_get_value` alone.
+- Office, id and parameter known: `cwms_get_value`, or `cwms_get_values` for up to 25.
 - Office codes, NW rollups, region hints: `cwms://offices` or `cwms_list_offices`.
 
 REFERENCES
@@ -266,6 +266,21 @@ class _ResourceMissUri(Middleware):
             raise
 
 
+#: Most problems one rejected call names, so a wholly malformed batch stays short.
+_MAX_PROBLEMS = 5
+
+
+def _nested_path(loc: tuple[int | str, ...]) -> str | None:
+    """`items[2].ts_id` for a problem inside an object of a list argument, else None.
+
+    A union argument's location names a type, not an index, in second place.
+    """
+    if len(loc) < 3 or not isinstance(loc[1], int):
+        return None
+    name = str(loc[2])
+    return f"{loc[0]}[{loc[1]}]" + (f".{name}" if _PLAIN_ARGUMENT_NAME.fullmatch(name) else "")
+
+
 #: What an argument name looks like. Anything else sent as one may be misplaced
 #: input, so it is described rather than echoed.
 _PLAIN_ARGUMENT_NAME = re.compile(r"[A-Za-z_]{1,40}")
@@ -274,7 +289,8 @@ _PLAIN_ARGUMENT_NAME = re.compile(r"[A-Za-z_]{1,40}")
 def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> CwmsToolsError:
     """`invalid_field` for a call whose arguments do not fit the tool's schema (#285).
 
-    `details` describes the first problem and `message` names every one. Received
+    `details` describes the first problem and `message` names up to `_MAX_PROBLEMS`,
+    then counts the rest. Received
     text is never repeated, only numbers: text that failed validation could be
     anything, a misplaced secret included.
     """
@@ -285,7 +301,9 @@ def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> Cw
     # One group per argument: a union argument reports an error for each branch.
     by_name: dict[Any, list[Any]] = {}
     for error in exc.errors(include_url=False):
-        by_name.setdefault(error["loc"][0] if error["loc"] else None, []).append(error)
+        loc = error["loc"]
+        name = (_nested_path(loc) or loc[0]) if loc else None
+        by_name.setdefault(name, []).append(error)
     problems: list[str] = []
     first: dict[str, Any] = {}
     for name, errors in by_name.items():
@@ -306,7 +324,8 @@ def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> Cw
         else:
             index = error["loc"][-1]
             item = f"[{index}]" if depth > 1 and isinstance(index, int) else ""
-            problem = f"`{field}{item}` is not valid"
+            unknown = error["type"] == "extra_forbidden"
+            problem = f"`{field}{item}` " + ("is not a known field" if unknown else "is not valid")
             expected = error.get("ctx", {}).get("expected")
             reason = (
                 f"Allowed values: {expected}."
@@ -321,6 +340,8 @@ def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> Cw
         problems.append(problem)
         if not first:
             first = {"field": field, "value": value, "reason": reason}
+    if (more := len(problems) - _MAX_PROBLEMS) > 0:
+        problems = [*problems[:_MAX_PROBLEMS], f"and {more} more"]
     return CwmsToolsError.of(
         ErrorCode.INVALID_FIELD, f"Invalid arguments: {'; '.join(problems)}.", **first
     )

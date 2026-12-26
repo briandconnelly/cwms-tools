@@ -16,7 +16,7 @@ import cwms
 import pytest
 import responses
 
-from cwms_tools.core import places, publishers_index, session, values
+from cwms_tools.core import batch, places, publishers_index, session, values
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import ErrorCode
 from cwms_tools.mcp import server as server_module
@@ -219,6 +219,9 @@ for _tool in ("cwms_get_overview_section", "cwms_list_offices"):
     PROVOCATIONS[(_tool, "invalid_field")] = ({"nope": 1}, None)
 
 
+PROVOCATIONS[("cwms_get_values", "invalid_field")] = ({"items": []}, None)
+
+
 #: Advertised codes that upstream mocks cannot provoke: `cwms_list_offices` degrades to a
 #: fallback slice on any fetch failure and `cwms_publishers_for_parameter` absorbs per-office
 #: failures into `coverage`, so only the per-call deadline (an executor queue past its
@@ -236,6 +239,7 @@ _INTERNAL_PRODUCERS = {
     "cwms_list_parameters": (places, "list_parameters"),
     "cwms_browse_region": (places, "browse_region"),
     "cwms_get_value": (values, "get_value"),
+    "cwms_get_values": (batch, "check_items"),
     "cwms_get_history": (values, "get_history"),
     "cwms_get_profile": (values, "get_profile"),
     "cwms_publishers_for_parameter": (publishers_index, "publishers_for_parameter"),
@@ -244,6 +248,7 @@ _INTERNAL_PRODUCERS = {
 }
 _INTERNAL_ARGS = {
     **GOOD_ARGS,
+    "cwms_get_values": {"items": [GOOD_ARGS["cwms_get_value"]]},
     "cwms_publishers_for_parameter": {"parameter": "Elev"},
     "cwms_get_overview_section": {"section_id": "fixture"},
     "cwms_list_offices": {},

@@ -862,7 +862,8 @@ radius search. Build it client-side: cache the catalog, filter on
 
 Common analytical questions involve >1 location. `cwms.timeseries.get_multi_timeseries_df`
 already parallelizes — expose this as your default for "values across
-a basin" or "compare reservoirs."
+a basin" or "compare reservoirs." `cwms_get_values` does this for latest values, up to 25
+places a call, and keeps a separate outcome for each.
 
 ### 10.7 Cache strategy
 
