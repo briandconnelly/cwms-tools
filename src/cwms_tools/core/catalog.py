@@ -214,10 +214,13 @@ def _later(a: str | None, b: Any) -> str | None:
 
 
 def _instant(raw: Any) -> datetime | None:
-    if not isinstance(raw, str) or "T" not in raw:  # a date alone names no instant
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().upper()  # RFC3339 s5.6 allows lowercase t/z, and a space for the T
+    if "T" not in text and " " not in text:  # a date alone names no instant
         return None
     try:
-        parsed = datetime.fromisoformat(raw)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)

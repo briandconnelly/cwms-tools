@@ -770,6 +770,7 @@ def register_publisher_tools(mcp: FastMCP) -> None:
         `coverage.complete` is false until every curated office is indexed, and
         `repair` names the ones not yet indexed. Budget overflow lands in
         `coverage.offices_skipped_for_budget` with a `repair` hint back here.
+        Uncached offices are slow; the call deadline (60 s by default) applies.
         """
         raw = await _safe(
             publishers_index.publishers_for_parameter,

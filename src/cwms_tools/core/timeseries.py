@@ -62,8 +62,8 @@ def fetch_window(
         field="ts_id",
         value=ts_id,
     )
-    total, rows = payload.get("total"), len(payload["values"])
-    if type(total) is int and total > rows:  # never report an incomplete window as empty
+    total, rows = _row_total(ts_id, payload), len(payload["values"])
+    if total > rows:  # never report an incomplete window as empty
         raise _incomplete_window_error(ts_id, f"it holds {rows} of {total} rows")
     return {
         "ts_id": ts_id,
@@ -109,18 +109,27 @@ def _fetch_one_page(
         value=ts_id,
     )
     rows = len(payload["values"])
-    # A mirror may omit `total`. The transfer itself is bounded only as far as the server
-    # honors `page-size`; the checks below bound what is normalized and aggregated.
-    total = payload.get("total", rows)
+    # The transfer itself is bounded only as far as the server honors `page-size`; the
+    # checks below bound what is normalized and aggregated.
+    total = _row_total(ts_id, payload)
     more = payload.get("next-page") is not None
-    if type(total) is not int or total < 0:
-        raise _incomplete_window_error(ts_id, f"its row total is malformed ({total!r:.40})")
     if max(total, rows) > max_points:
         raise _too_many_points_error(begin, end, total=max(total, rows), max_points=max_points)
     if more or total != rows:
         of = f"{total}" if "total" in payload else "an unreported number of"
         raise _incomplete_window_error(ts_id, f"it holds {rows} of {of} rows")
     return payload
+
+
+def _row_total(ts_id: str, payload: dict[str, Any]) -> int:
+    """The window's row count as CDA reports it, or the rows held when a mirror omits it.
+
+    A malformed one could hold any upstream text, so the error does not quote it.
+    """
+    total = payload.get("total", len(payload["values"]))
+    if type(total) is not int or total < 0:
+        raise _incomplete_window_error(ts_id, "its row total is malformed")
+    return total
 
 
 def _incomplete_window_error(ts_id: str, why: str) -> CwmsToolsError:

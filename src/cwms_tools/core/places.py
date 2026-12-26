@@ -387,7 +387,9 @@ def search_places(
         response["partial_reasons"] = partial_reasons
     # An office whose read failed was not searched, so it says nothing about the words.
     if decoded is None and not gathered and len(gather_reasons) < len(offices_searched):
-        response.update(_query_hint(query, office=office, state=state_code, parameter=parameter))
+        response.update(
+            _query_hint(query, office=office_echo, state=state_code, parameter=parameter)
+        )
     if repair_hint is not None:
         response["repair_hint"] = repair_hint
     elif (
@@ -449,8 +451,8 @@ def _query_hint(
     hint = {
         "reason": "multi_word_no_match",
         "message": (
-            "No name or description in the offices searched contains this exact phrase. Try the "
-            "shorter `arguments.query` before searching other offices."
+            "No name or description in the offices read successfully contains this exact phrase. "
+            "Try the shorter `arguments.query` before searching other offices."
         ),
         "tool": "cwms_search_places",
         "arguments": {"query": shorter, **{k: v for k, v in scope.items() if v is not None}},
