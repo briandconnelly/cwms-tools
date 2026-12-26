@@ -6,12 +6,12 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING
 
-from cwms_tools.core import progress
+from cwms_tools.core import deadline, progress
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
-#: Longest a finished call waits for its last notifications to be sent.
+#: Longest a finished call waits for its last notifications to be sent, within its deadline.
 _FLUSH_S = 0.5
 
 #: Most notifications one call sends, evenly spaced over its milestones. The SDK buffers
@@ -62,7 +62,9 @@ async def notifications() -> AsyncGenerator[None]:
             yield
         # Milestones queued by workers precede this in the loop's FIFO callback queue.
         loop.call_soon(queue.put_nowait, None)
-        await asyncio.wait({task}, timeout=_FLUSH_S)
+        left = deadline.remaining()
+        flush = _FLUSH_S if left is None else min(_FLUSH_S, max(left, 0.0))
+        await asyncio.wait({task}, timeout=flush)
     finally:
         task.cancel()
 
