@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from cwms_tools.core import (
     batch,
@@ -50,6 +50,7 @@ from cwms_tools.core.errors import (
 )
 from cwms_tools.core.geo import BBox, first_missing_bbox_field
 from cwms_tools.core.models import (
+    BatchItem,
     BrowseRegionResponse,
     DescribePlaceResponse,
     Detail,
@@ -872,9 +873,15 @@ async def _read_batch(
         except Exception:  # a bug in one item must not discard the others
             raw = error_ref(unexpected_wrapper_error())
         progress.step()
-        if isinstance(raw, ErrorRef):
-            return batch.error_item(item, raw.error)
-        return batch.value_item(item, raw, with_status=with_status)
+        if not isinstance(raw, ErrorRef):
+            shaped = batch.value_item(item, raw, with_status=with_status)
+            try:
+                BatchItem.model_validate(shaped)
+            except ValidationError:  # e.g. an upstream unit that is not text
+                raw = error_ref(unexpected_wrapper_error())
+            else:
+                return shaped
+        return batch.error_item(item, raw.error)
 
     with deadline.scope():
         async with notifications():

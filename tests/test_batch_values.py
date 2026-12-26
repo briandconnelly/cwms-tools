@@ -10,11 +10,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, Context
 
 from cwms_tools.core import batch, concurrency, deadline, levels, timeseries, values
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
 from cwms_tools.core.models import BatchItem
+from cwms_tools.mcp import progress as mcp_progress
 from cwms_tools.mcp.server import build_server
 from tests.surface_harness import _runner, app, strict_loads
 
@@ -117,6 +118,20 @@ def test_each_item_keeps_its_own_outcome_in_request_order(series) -> None:
     assert "bug" not in d["error"]["message"].split()  # an internal message is not exposed
     assert out["counts"] == {"requested": 5, "ok": 3, "empty": 1, "failed": 2}
     assert out["partial"] is True
+
+
+def test_a_malformed_reading_fails_only_its_own_item(series, monkeypatch) -> None:
+    series |= {"A": 1.0, "B": 2.0}
+    latest = timeseries.fetch_latest
+
+    def numeric_unit(ts_id: str, **kwargs: Any) -> dict[str, Any]:
+        out = latest(ts_id, **kwargs)
+        return {**out, "unit": 42} if ts_id.startswith("B") else out
+
+    monkeypatch.setattr(timeseries, "fetch_latest", numeric_unit)
+    a, b = _ok([_item("A"), _item("B")])["results"]
+    assert a["value"] == 1.0
+    assert b["error"]["code"] == "wrapper_bug"
 
 
 def test_without_status_no_item_mentions_thresholds(series, level_values) -> None:
@@ -232,20 +247,23 @@ def test_every_shared_field_is_published() -> None:
     ],
 )
 def test_a_malformed_batch_reads_nothing(items, field, monkeypatch) -> None:
-    def never(*_: Any, **__: Any) -> None:
-        raise AssertionError("read before validation finished")
-
-    monkeypatch.setattr(values, "get_value", never)
+    reads: list[Any] = []
+    monkeypatch.setattr(values, "get_value", lambda *a, **k: reads.append(a))
     is_error, out = _call({"items": items})
+    assert reads == []
     assert is_error
     assert out["error"]["code"] == "invalid_field"
     assert out["error"]["details"]["field"] == field
 
 
-def test_a_bad_window_reads_nothing(monkeypatch) -> None:
-    monkeypatch.setattr(values, "get_value", lambda *a, **k: pytest.fail("read"))
-    is_error, out = _call({"items": [_item("A")], "window_hours": 0})
+@pytest.mark.parametrize("window", [0, 8785])
+def test_a_bad_window_reads_nothing(window, monkeypatch) -> None:
+    reads: list[Any] = []
+    monkeypatch.setattr(values, "get_value", lambda *a, **k: reads.append(a))
+    is_error, out = _call({"items": [_item("A")], "window_hours": window})
+    assert reads == []
     assert is_error
+    assert out["error"]["code"] == "invalid_field"
     assert out["error"]["details"]["field"] == "window_hours"
 
 
@@ -303,6 +321,26 @@ def test_finished_items_survive_a_blocked_one(count, series, workers) -> None:
         if not r["ok"]:
             assert (r["error"]["code"], r["error"]["temporary"]) == ("upstream_error", True)
             assert r["error"]["retry_after_ms"] == deadline.TIMEOUT_RETRY_AFTER_MS
+
+
+def test_a_stalled_client_does_not_extend_the_deadline(series, workers, monkeypatch) -> None:
+    workers(2, 0.3)
+    release = threading.Event()
+    series |= {"A": 1.0, "B": lambda: release.wait(10) and 1.0}
+
+    async def stalled(*_: Any, **__: Any) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(mcp_progress, "_FLUSH_S", 5.0)  # far beyond timing noise
+    monkeypatch.setattr(Context, "report_progress", stalled)
+    started = time.monotonic()
+    try:
+        out = _ok([_item("A"), _item("B")])
+    finally:
+        elapsed = time.monotonic() - started
+        release.set()
+    assert elapsed < 0.3 + SLACK_S
+    assert [r["ok"] for r in out["results"]] == [True, False]
 
 
 def test_reads_at_once_leave_workers_for_other_calls(series, workers) -> None:

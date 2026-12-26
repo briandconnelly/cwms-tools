@@ -185,6 +185,27 @@ def test_the_caller_deadline_bounds_the_wait_for_a_place(upstream, monkeypatch) 
     assert time.monotonic() - started < 0.2 + SLACK_S
 
 
+def test_a_place_that_comes_free_too_late_is_not_taken(upstream) -> None:
+    """The waiter wakes after its budget (here, held up by the lock): nobody would read it."""
+    _fill_registry()
+    out: list[Any] = []
+    key = ("SWT", "FOSS", "Elev", "ft", AT + timedelta(days=1))
+    waiter = threading.Thread(
+        target=lambda: out.append(values._start_flight(key, timeout=0.1)), daemon=True
+    )
+    waiter.start()
+    time.sleep(0.05)
+    with values._flights_lock:
+        time.sleep(0.2)
+        taken = values._flights.popitem()
+    waiter.join(5)
+    with values._flights_lock:
+        started = key in values._flights
+        values._flights.setdefault(*taken)
+    assert out == [None]
+    assert not started
+
+
 def test_a_running_key_is_joined_even_at_the_cap(upstream) -> None:
     _fill_registry()
     threading.Timer(0.2, upstream.gate.set).start()

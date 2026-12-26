@@ -964,13 +964,18 @@ def _start_flight(
     the same key. None when neither happens.
     """
     with _flights_lock:
-        _flights_changed.wait_for(
-            lambda: key in _flights or len(_flights) < MAX_PENDING_LOOKUPS, timeout
-        )
+        late = False
+        if key not in _flights and len(_flights) >= MAX_PENDING_LOOKUPS:
+            give_up = time.monotonic() + timeout
+            _flights_changed.wait_for(
+                lambda: key in _flights or len(_flights) < MAX_PENDING_LOOKUPS, timeout
+            )
+            # Waking can take longer than the wait: start nothing the caller gave up on.
+            late = time.monotonic() >= give_up
         flight = _flights.get(key)
         if flight is not None:
             return flight
-        if len(_flights) >= MAX_PENDING_LOOKUPS:
+        if late or len(_flights) >= MAX_PENDING_LOOKUPS:
             return None
         flight = _flights[key] = _Flight()
         _flights_changed.notify_all()  # a caller waiting with this same key can join now

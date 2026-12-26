@@ -162,7 +162,8 @@ them. A malformed request is refused before anything is read, and the error name
 such as `items[2].ts_id`.
 
 There is one result per item, in request order. A failed item has `ok: false` and its own
-`error`, whose `repair` calls `cwms_get_value` for that item alone. `partial` is true when any
+`error`. Its `repair`, when there is one, covers that item alone: usually `cwms_get_value`
+with corrected arguments, or a tool that finds the right id. `partial` is true when any
 item failed. In `counts`, `requested` is `ok` plus `failed`, `empty` counts the `ok` items
 with no value in the window, and `status_unknown` the `ok` items whose `status_class` is
 `unknown`.
