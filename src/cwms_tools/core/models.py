@@ -38,7 +38,10 @@ if TYPE_CHECKING:
 # --------------------------------------------------------------------------
 
 
-_LAST_DATA_DESC = "CDA catalog extent; can lag weeks or be null. Fresh: `cwms_get_value`."
+_LAST_DATA_DESC = (
+    "From the CDA catalog; can lag months or be null. Try `cwms_get_value` before "
+    "calling a place inactive."
+)
 
 _ALTERNATIVES_DESC = (
     "Other series auto-selection passed over for this parameter (`ts_ids` on "
@@ -76,15 +79,13 @@ class Rollup(StrEnum):
 # `core.errors.SourceInfo` (the error-envelope's `source`) is unaffected: it
 # records the one endpoint that actually failed, with no such ambiguity.
 class SourceMeta(CompactDumpMixin, BaseModel):
-    """Provenance."""
-
     model_config = ConfigDict(extra="forbid")
 
     fingerprint: str
     workaround: str | None = None
     upstream_status: int | None = Field(
         default=None,
-        description="HTTP status of a failed sub-call in a partial success.",
+        description="Status of a failed sub-call.",
     )
 
 
@@ -291,9 +292,17 @@ class ScopeNote(CompactDumpMixin, BaseModel):
     tool: str
 
 
-class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_search_places`."""
+# Separate from `repair_hint`, which only ever widens the office scope (#302).
+class QueryHint(CompactDumpMixin, BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
+    reason: Literal["multi_word_no_match"]
+    message: str
+    tool: str
+    arguments: dict[str, Any]
+
+
+class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
     model_config = ConfigDict(extra="forbid")
 
     query: str
@@ -338,6 +347,10 @@ class SearchPlacesResponse(CompactDumpMixin, SuccessResponse):
             "`match_found_offices_skipped` (optional)."
         ),
     )
+    query_hint: QueryHint | None = Field(
+        default=None,
+        description="Several words, no name match: a shorter query to try first.",
+    )
     scope_note: ScopeNote | None = Field(
         default=None,
         description="No match has data and no `repair_hint` remains. Not proof of absence.",
@@ -376,8 +389,6 @@ class PublisherFingerprint(CompactDumpMixin, BaseModel):
 
 
 class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_describe_place`."""
-
     model_config = ConfigDict(extra="forbid")
 
     office_id: str
@@ -394,7 +405,7 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
             "Upstream Project DTO, kebab-case keys. "
             "Null if not a project or the project lookup "
             "failed (see partial_reasons). detail=summary keeps only "
-            "project-owner and authorizing-law ({} when neither is set); detail=full "
+            "project-owner and authorizing-law ({}: a project with neither set); detail=full "
             "every field, "
             "and its nested location's 0.0 lat/lon are placeholders "
             "(use the top-level location)."
@@ -457,8 +468,6 @@ class PublisherAtPlace(CompactDumpMixin, BaseModel):
 
 
 class ListParametersResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_list_parameters`."""
-
     model_config = ConfigDict(extra="forbid")
 
     office_id: str
@@ -478,14 +487,16 @@ class ListParametersResponse(CompactDumpMixin, SuccessResponse):
 
 
 class BrowseRegionResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_browse_region`."""
-
     model_config = ConfigDict(extra="forbid")
 
     office: str
     bbox: dict[str, float] | None = None
     state: str | None = None
     kind: str | None = Field(default=None, description="Applied location-kind filter, uppercased.")
+    kinds_available: dict[str, int] | None = Field(
+        default=None,
+        description="The office has no `kind` rows: its kinds and row counts, unfiltered.",
+    )
     result_count: int = Field(
         default=0,
         description="Number of rows actually returned in `results` (after the `limit` cap).",
@@ -606,8 +617,6 @@ class StatusUnknown(CompactDumpMixin, BaseModel):
 
 
 class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_get_value`."""
-
     _keep_null: ClassVar[frozenset[str]] = frozenset({"value", "timestamp"})
     model_config = ConfigDict(extra="forbid")
 
@@ -620,6 +629,7 @@ class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     value: float | None = None
     unit: str
     timestamp: str | None = None
+    note: str | None = Field(default=None, description="No value in the window: what to try.")
     status_class: StatusClass
     status_unknown: StatusUnknown | None = Field(
         default=None, description="Why 'unknown' although the lookup was 'computed'."
@@ -702,8 +712,6 @@ class HistoryBucket(CompactDumpMixin, BaseModel):
 
 
 class HistoryResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_get_history`."""
-
     # Keep `summary` even when null so the key is always present in the response
     # (it is null only when the window holds no numeric observations); callers
     # can rely on `summary` existing rather than probing for it.
@@ -795,8 +803,6 @@ class ProfileSensor(CompactDumpMixin, BaseModel):
 
 
 class ProfileResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_get_profile` — a depth string read in one call."""
-
     model_config = ConfigDict(extra="forbid")
 
     office_id: str
@@ -814,7 +820,7 @@ class ProfileResponse(CompactDumpMixin, SuccessResponse):
     )
     note: str | None = Field(
         default=None,
-        description="Present only when no depth-tagged sensors matched; explains how to recover.",
+        description="No sensor matched, or some have no value in the window: what to try.",
     )
     partial: bool = False
     # Depth sensors not checked (#190), so the profile may be missing them, or
@@ -859,8 +865,6 @@ class PublishersCoverage(CompactDumpMixin, BaseModel):
 
 
 class PublishersForParameterResponse(CompactDumpMixin, SuccessResponse):
-    """Response shape for `cwms_publishers_for_parameter`."""
-
     # `serialize_by_alias`: the one field below needs to round-trip under its
     # literal underscore-prefixed wire name, which pydantic forbids as a
     # Python attribute name outright — the alias IS the real field name here,

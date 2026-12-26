@@ -98,7 +98,10 @@ INPUT_CEILING = 11_000
 #: (2026-12-25), under an unchanged ceiling.
 #: #294-#305 added `status_unknown`, `ts_id_alternatives_count` and more, paid for by
 #: shorter descriptions: measured 51,484 (2026-12-25; total 68,621).
-OUTPUT_CEILING = 52_000
+#: #302-#309 added hints and notes; #306 cut text repeated on every tool: 51,191
+#: (2026-12-25; total 68,720). See docs/reference.md for what clients show the model.
+#: Lowered from 52,000 to hold the #306 reduction.
+OUTPUT_CEILING = 51_500
 DESCRIPTION_CEILING = 4_000
 
 #: Floors: a subtotal below this means the schema lookup is broken (#142),

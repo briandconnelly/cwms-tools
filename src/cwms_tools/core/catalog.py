@@ -17,6 +17,7 @@ from __future__ import annotations
 import difflib
 import math
 import re
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import cwms.api as cwms_api
@@ -201,41 +202,43 @@ def get_timeseries_catalog(
     return payload
 
 
-def _row_latest_time(row: dict[str, Any]) -> str | None:
-    """Pluck the most-recent observation timestamp from a ts catalog row.
+def _later(a: str | None, b: Any) -> str | None:
+    """Whichever timestamp is the later instant; text that is not a timestamp never wins.
 
-    Prefers `latest-time` from `row["extents"][...]` (the canonical field
-    when `include_extents=True`). The CDA distinction matters: `latest-time`
-    is when the observation occurred; `last-update` is when CWMS wrote it
-    to its store, which is slightly later. Agents asking for "freshness"
-    want the observation time. Falls back to other field names for
-    forward/backward compatibility with older catalog shapes.
+    Compared as instants: `03:00+03:00` is before `01:00Z`, though not as text.
+    """
+    if (at_b := _instant(b)) is None:
+        return a
+    at_a = _instant(a)
+    return b if at_a is None or at_b > at_a else a
+
+
+def _instant(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().upper()  # RFC3339 s5.6 allows lowercase t/z, and a space for the T
+    if "T" not in text and " " not in text:  # a date alone names no instant
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _row_latest_time(row: dict[str, Any]) -> str | None:
+    """The latest observation time (`latest-time`) in a ts catalog row, or None.
+
+    Read from `row["extents"][...]` (present with `include_extents=True`), else from the
+    row itself. `last-update` is never used: it is when CWMS wrote the data, which can be
+    long after the observation, so it must not appear as `last_data_timestamp` (#309).
     """
     extents = row.get("extents")
-    if isinstance(extents, list):
-        best: str | None = None
-        for ext in extents:
-            if not isinstance(ext, dict):
-                continue
-            ts = ext.get("latest-time")
-            if isinstance(ts, str) and (best is None or ts > best):
-                best = ts
-        if best is not None:
-            return best
-        # If no `latest-time` was present anywhere, fall back to `last-update`.
-        for ext in extents:
-            if not isinstance(ext, dict):
-                continue
-            ts = ext.get("last-update")
-            if isinstance(ts, str) and (best is None or ts > best):
-                best = ts
-        if best is not None:
-            return best
-    for key in ("latest-time", "last-update", "last_update", "end"):
-        ts = row.get(key)
-        if isinstance(ts, str):
-            return ts
-    return None
+    best: str | None = None
+    for ext in extents if isinstance(extents, list) else []:
+        if isinstance(ext, dict):
+            best = _later(best, ext.get("latest-time"))
+    return best if best is not None else _later(None, row.get("latest-time"))
 
 
 def _location_ts_like(location: str) -> str:
@@ -283,9 +286,8 @@ def freshness_for_location(
 ) -> str | None:
     """Return the most-recent observed timestamp across the location's ts_ids.
 
-    Reads `last-update` / `last_update_timestamp` from the ts catalog payload
-    when present; falls back to None when CDA does not surface a freshness
-    timestamp. Cheap to compute since the catalog payload is already cached.
+    None when CDA gives no observation time. Cheap to compute since the catalog payload
+    is already cached.
     """
     like = _location_ts_like(location)
     payload = get_timeseries_catalog(
@@ -296,9 +298,7 @@ def freshness_for_location(
         tsid = row.get("name") or row.get("timeseries-id") or row.get("time-series-id")
         if not isinstance(tsid, str) or not tsid.startswith(f"{location}."):
             continue
-        ts = _row_latest_time(row)
-        if ts is not None and (best is None or ts > best):
-            best = ts
+        best = _later(best, _row_latest_time(row))
     return best
 
 
@@ -372,11 +372,9 @@ def _index_ts_payload(
             continue
         by_location.setdefault(parts.location, []).append(tsid)
         by_location_params.setdefault(parts.location, set()).add(parts.parameter)
-        ts = _row_latest_time(ts_row)
-        if ts is not None:
-            cur = by_location_last.get(parts.location)
-            if cur is None or ts > cur:
-                by_location_last[parts.location] = ts
+        latest = _later(by_location_last.get(parts.location), _row_latest_time(ts_row))
+        if latest is not None:
+            by_location_last[parts.location] = latest
     return by_location, by_location_last, by_location_params
 
 

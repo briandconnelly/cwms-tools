@@ -819,7 +819,9 @@ hints. Enrich each match with:
 
 - `parameter_count` — immediate ghost detection
 - `publishers: [...]` — fingerprint of who publishes here
-- `last_data_timestamp` — catalog-extent hint (can lag weeks; `cwms_get_value` is fresh)
+- `last_data_timestamp` — catalog-extent hint. It can lag by months (SWT/FOSS showed
+  2026-09-14 on 2026-12-25, when `cwms_get_value` returned a reading from that day), so read a
+  value before concluding that a place is inactive. Use the extent's `latest-time`; `last-update` is when CWMS wrote the data
 - `co_located_count` — how many sibling records share the coordinates (the ids can run to
   hundreds per row, so list them only on request)
 

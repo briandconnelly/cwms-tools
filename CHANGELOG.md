@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name, ahead of partial matches with more parameters. Records with no data still sort
   last. A search cursor from an earlier version may return `invalid_cursor`; restart
   without it (#297).
+- Output schemas are shorter: text repeated on every tool was cut or dropped. Fields and
+  validation are unchanged (#306).
 - Seasonal levels are read through cwms-python's `get_level_as_timeseries` again.
   The workaround for cwms-python #286 made an equivalent request, so values do not
   change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
@@ -60,6 +62,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A search for several words that matches no name suggests a shorter query in `query_hint`,
+  in the same scope. The `query` description now says that the words must appear together (#302).
+- `cwms_get_value` has a `note` when the window holds no value, and `cwms_get_profile` counts
+  the sensors without one. Both suggest a larger `window_hours`, or history at the maximum.
+  `cwms_browse_region` lists `kinds_available` when the office has no row of the `kind` asked
+  for (#303).
+- `cwms_get_overview_section` with `section_id='capabilities'` returns `cwms://capabilities` for
+  clients without resource support: the main keys, or everything at `detail=full` (#307).
+- Search, publisher and profile calls send MCP progress notifications when the client asks for
+  them. The descriptions of slow tools mention the call deadline (#308).
 - `ts_id` on `cwms_get_value` and `cwms_get_history` (`--ts-id` on `value get` and
   `value history`) reads exactly that series. One that does not match the place and
   parameter, or is not published there, is an error; no other series is substituted.
@@ -87,6 +99,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A latest-value or profile read that receives fewer rows than CDA reports, or a malformed row
+  total, is now a temporary `upstream_error`, as on history. It could pass for an empty
+  window (#303).
+- `cwms_get_overview_section` no longer repeats a `chunk_id` sent without `section_id` in its
+  error, since it was never looked up (#307).
+- `last_data_timestamp` is always the time of an observation. It could be the time CWMS last
+  wrote the series, or the wrong one of two times with different UTC offsets. It is now
+  absent when the catalog has no observation time, and its description says that it can lag by
+  months (#309).
 - At `detail=full`, `_observed_publishers_by_office` listed every publisher under every
   office. Each office now lists its own (#304).
 - A search with both `office` and `state` and a bad `limit` offered a retry that could only

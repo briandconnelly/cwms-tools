@@ -76,7 +76,7 @@
   "tools": [
     {
       "name": "cwms_get_overview_section",
-      "description": "Read the bundled CWMS orientation document, or one section of it."
+      "description": "Read the bundled CWMS orientation document, or this server's capabilities."
     },
     {
       "name": "cwms_list_offices",

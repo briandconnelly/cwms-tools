@@ -190,6 +190,9 @@ def search(
     searched but its whole-office sibling lookup failed: `data_at` and
     `--parameter` sibling discovery are incomplete there, and unresolved barren rows
     may be missing from results and from `nearby_non_matching_count`.
+
+    The words of QUERY must appear together, in order, in one name or description.
+    When several words match nothing, `query_hint` suggests a shorter query.
     """
     # Typer passes repeatable Options as a list[str] (even when one value
     # was given). Collapse to a single string when only one office is

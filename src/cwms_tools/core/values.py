@@ -22,6 +22,7 @@ from cwms_tools.core import (
     depth,
     levels,
     offices,
+    progress,
     publishers,
     timeseries,
     timeutil,
@@ -169,6 +170,19 @@ def get_value(
             at=observed_at,
         )
 
+    note = None
+    if observation is None:
+        note = f"No value in the last {_window_text(window)}. "
+        if window < timedelta(hours=timeutil.MAX_WINDOW_HOURS):
+            note += (
+                f"Try a larger `window_hours` (up to {timeutil.MAX_WINDOW_HOURS}). A value "
+                "found that way is old, not current: report its `timestamp`."
+            )
+        else:
+            note += (
+                "This is the longest window here; read an earlier one with cwms_get_history "
+                "and this `ts_id`."
+            )
     status_unknown = (
         levels.explain_unknown(thresholds_active)
         if level_lookup_status == "computed" and status_class == "unknown"
@@ -184,6 +198,7 @@ def get_value(
         "value": observation,
         "unit": series.get("unit", unit),
         "timestamp": timestamp,
+        "note": note,
         "status_class": status_class,
         "status_unknown": status_unknown,
         "thresholds_active": thresholds_active,
@@ -293,7 +308,22 @@ def get_profile(
             "Confirm the parent string id and parameter with cwms_list_parameters / "
             "cwms_search_places, or read a single sensor with cwms_get_value."
         )
+    # A failed read is null too, but `partial_reasons` already covers it.
+    empty = sum(1 for e in profile if e["value"] is None and "error" not in e)
+    if empty:
+        response["note"] = (
+            f"{empty} of {len(profile)} sensors have no value in the last {_window_text(window)}. "
+        ) + (
+            f"Try a larger `window_hours` (up to {timeutil.MAX_WINDOW_HOURS}). Values found that "
+            "way are old, not current, and may differ in time: compare each `timestamp`."
+            if window < timedelta(hours=timeutil.MAX_WINDOW_HOURS)
+            else "This is the longest window here; read earlier ones with cwms_get_history."
+        )
     return response
+
+
+def _window_text(window: timedelta) -> str:
+    return f"{window.total_seconds() / 3600:g} h"
 
 
 class _Skipped(Exception):
@@ -323,6 +353,7 @@ def _read_sensors(
     a retry returns the cached answer.
     """
     abort = threading.Event()
+    progress.expect(len(children), "sensors read")
 
     def read(child: tuple[str, dict[str, Any]]) -> dict[str, Any]:
         if abort.is_set():  # an earlier read failed unexpectedly: the serial loop had stopped
@@ -332,6 +363,8 @@ def _read_sensors(
         except Exception:
             abort.set()
             raise
+        finally:
+            progress.step()
 
     outcomes = concurrency.map_bounded(read, children)
     profile: list[dict[str, Any]] = []

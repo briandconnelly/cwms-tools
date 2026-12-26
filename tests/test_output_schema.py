@@ -38,7 +38,11 @@ from cwms_tools.mcp.output_schema import (
     _compact,
     iserror_output_schema,
 )
-from cwms_tools.mcp.server import OverviewIndexResponse, OverviewSectionResponse
+from cwms_tools.mcp.server import (
+    CapabilitiesSectionResponse,
+    OverviewIndexResponse,
+    OverviewSectionResponse,
+)
 from cwms_tools.mcp.tools import _error_tool_result, error_ref
 
 
@@ -129,7 +133,11 @@ def test_real_error_payload_validates_against_compact_schema(err: CwmsToolsError
 #: proves this table matches what the server advertises, so other tests (and the
 #: handler tests' `_call`) can rebuild each tool's uncompacted schema from it.
 TOOL_SUCCESS_MODELS = {
-    "cwms_get_overview_section": (OverviewSectionResponse, OverviewIndexResponse),
+    "cwms_get_overview_section": (
+        OverviewSectionResponse,
+        OverviewIndexResponse,
+        CapabilitiesSectionResponse,
+    ),
     "cwms_list_offices": (OfficesResponse,),
     "cwms_search_places": (SearchPlacesResponse,),
     "cwms_describe_place": (DescribePlaceResponse,),

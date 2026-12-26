@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, cast
 
-from cwms_tools.core import catalog, concurrency, publishers
+from cwms_tools.core import catalog, concurrency, progress, publishers
 from cwms_tools.core import offices as offices_mod
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode, RepairHint
 
@@ -73,6 +73,7 @@ def publishers_for_parameter(
     published_codes: set[str] = set()
 
     budget_remaining = _budget()
+    progress.expect(len(requested), "offices checked")
     for office in requested:
         was_cached = use_cache and _office_has_cache(office)
         if was_cached or budget_remaining > 0:
@@ -83,6 +84,7 @@ def publishers_for_parameter(
                 budget_remaining -= 1
             try:
                 tsids = _gather_ts_ids(office, use_cache=use_cache)
+                progress.step()
             except CwmsToolsError:
                 # An office whose catalog fetch failed (e.g. upstream_error,
                 # rate_limited, ghost_office) is recorded separately from
@@ -90,6 +92,7 @@ def publishers_for_parameter(
                 # re-run with these" from "these errored". Unexpected non-
                 # CwmsToolsError exceptions propagate so genuine bugs surface.
                 error_skipped.append(office)
+                progress.step()
                 continue
             indexed.append(office)
             observed = observed_by_office[office] = set()
@@ -107,6 +110,7 @@ def publishers_for_parameter(
                 freshness.setdefault(parts.version, None)
         else:
             skipped.append(office)
+            progress.step()
 
     curated_uncached = [o for o in offices_mod.discovery_office_candidates() if o not in indexed]
     if offices is None:

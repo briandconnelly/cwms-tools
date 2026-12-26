@@ -174,6 +174,35 @@ advertises no `listChanged` or `resources.subscribe` and does not serve
 - `cwms://overview/{section_id}/chunk/{chunk_id}`: one large-section chunk,
   with the section title and summary, and `next_chunk_id` until the last chunk.
 
+Clients without resource support can call `cwms_list_offices` and
+`cwms_get_overview_section`. The latter takes `section_id='capabilities'` for
+`cwms://capabilities`: the main keys by default, everything with `detail='full'`.
+
+### Slow calls and progress
+
+A search over many uncached offices, a long history or a deep profile can take 10 seconds or
+more. Each call has one overall time budget, `CWMS_TOOLS_DEADLINE` (60 seconds by default).
+
+If the client sends a progress token, `cwms_search_places` and
+`cwms_publishers_for_parameter` report offices, and `cwms_get_profile` sensors, in at most 10 notifications per call.
+`cwms_get_history` has no milestones to report. Nothing is sent without a
+token, or after the result. The CLI reports no progress.
+
+### What clients show the model
+
+Every tool publishes an output schema, and output schemas are about three quarters of
+`tools/list`. Whether they use up model context depends on the client. This is what we could
+establish on 2026-12-25:
+
+| Client | Output schema shown to the model | Evidence |
+| --- | --- | --- |
+| Claude Code 2.1.358 | No. Name, description and input schema only. | Observed in a session: the definition loaded for `cwms_list_parameters`, through deferred tool loading, had no output schema although the server publishes one. |
+| Codex CLI 0.180.0, normal tool calls | No. | Source at tag `rust-v0.180.0`: `output_schema` on `ResponsesApiTool` is marked `serde(skip)`, so it is left out of the request. |
+| Codex CLI 0.180.0, code mode | Yes, as a TypeScript return type with descriptions as comments, within a size limit. | Source at the same tag: `code-mode-protocol/src/description.rs` and `json_schema_types.rs`. Not observed in a run. |
+
+Other clients, including Claude Desktop, were not checked. All of them receive the schemas
+over the wire, so `tests/test_tools_list_budget.py` limits their size.
+
 ## Environment variables
 
 All optional; `cwms-tools` works anonymously by default.

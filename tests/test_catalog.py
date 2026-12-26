@@ -83,9 +83,9 @@ SWT_LOCATIONS_PAYLOAD = {
 
 SWT_TIMESERIES_PAYLOAD = {
     "entries": [
-        {"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev", "last-update": "2026-05-17T18:00:00Z"},
-        {"name": "FOSS.Flow-Out.Inst.15Minutes.0.Ccp-Rev", "last-update": "2026-05-17T17:45:00Z"},
-        {"name": "FOSS.Elev.Inst.15Minutes.0.Raw-A2W", "last-update": "2026-05-17T17:00:00Z"},
+        {"name": "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev", "latest-time": "2026-05-17T18:00:00Z"},
+        {"name": "FOSS.Flow-Out.Inst.15Minutes.0.Ccp-Rev", "latest-time": "2026-05-17T17:45:00Z"},
+        {"name": "FOSS.Elev.Inst.15Minutes.0.Raw-A2W", "latest-time": "2026-05-17T17:00:00Z"},
     ],
     # FOSS-bl_1500 and CHOU-Lock intentionally absent — they are ghosts.
 }
