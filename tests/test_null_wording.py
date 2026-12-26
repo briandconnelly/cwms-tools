@@ -1,0 +1,185 @@
+"""#317: a description may say "null" only where the response really carries one.
+
+`CompactDumpMixin` drops a None field unless the model names it in `_keep_null`, so
+"null when ..." in a description usually describes a key the agent will never see.
+Every mention in `tools/list` is listed here with the null it refers to. A new mention
+fails until someone checks it, and a listed one fails once its null stops being kept.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any, cast
+
+import pytest
+from pydantic import BaseModel
+
+from cwms_tools.core import models
+from cwms_tools.core._compact import CompactDumpMixin
+from cwms_tools.core.models import (
+    BatchItem,
+    DescribePlaceResponse,
+    HistoryPoint,
+    HistoryResponse,
+    ListParametersResponse,
+    PlaceSummary,
+    ProfileSensor,
+)
+from cwms_tools.mcp.resources import capability_contract_payload
+from cwms_tools.mcp.server import build_server
+
+_NULL = re.compile(r"\bnull(s|ed)?\b", re.IGNORECASE)
+
+#: A model field whose None reaches the wire.
+_Kept = tuple[type[CompactDumpMixin], str]
+#: A `dict[str, Any]` field passed through verbatim, inner nulls included.
+_PASSTHROUGH = "passthrough"
+
+#: (tool, output property or "<docstring>") -> the null its description means.
+REVIEWED: dict[tuple[str, str], _Kept | str] = {
+    ("cwms_describe_place", "locks"): _PASSTHROUGH,
+    ("cwms_get_history", "malformed"): (HistoryPoint, "value"),
+    ("cwms_get_history", "malformed_count"): (HistoryPoint, "value"),
+    ("cwms_get_history", "summary"): (HistoryResponse, "summary"),
+    ("cwms_get_profile", "<docstring>"): (ProfileSensor, "value"),
+}
+
+
+def _mentions(node: Any, prop: str | None, out: set[str]) -> None:
+    if isinstance(node, dict):
+        text = node.get("description")
+        if prop is not None and isinstance(text, str) and _NULL.search(text):
+            out.add(prop)
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                for name, sub in value.items():
+                    _mentions(sub, name, out)
+            else:
+                _mentions(value, prop, out)
+    elif isinstance(node, list):
+        for item in node:
+            _mentions(item, prop, out)
+
+
+def _null_mentions() -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for tool in asyncio.run(build_server().list_tools()):
+        wire = tool.to_mcp_tool().model_dump(by_alias=True, mode="json")
+        props: set[str] = set()
+        _mentions(wire["outputSchema"], None, props)
+        _mentions(wire["inputSchema"], None, props)
+        found |= {(tool.name, prop) for prop in props}
+        if _NULL.search(wire["description"]):
+            found.add((tool.name, "<docstring>"))
+    return found
+
+
+def test_the_scan_finds_a_mention_that_is_known_to_be_there() -> None:
+    out: set[str] = set()
+    _mentions({"properties": {"a": {"description": "Null if unset."}, "b": {}}}, None, out)
+    assert out == {"a"}
+    assert ("cwms_get_history", "summary") in _null_mentions()
+
+
+def test_every_null_mention_in_tools_list_has_been_reviewed() -> None:
+    assert _null_mentions() == set(REVIEWED)
+
+
+@pytest.mark.parametrize("key", [k for k, r in REVIEWED.items() if r != _PASSTHROUGH])
+def test_a_reviewed_null_is_one_the_model_keeps(key: tuple[str, str]) -> None:
+    model, field = cast("_Kept", REVIEWED[key])
+    assert issubclass(model, BaseModel) and field in model.model_fields
+    assert field in model._keep_null
+
+
+def test_nulls_inside_a_passthrough_record_survive_the_dump() -> None:
+    lock = {"name": "L", "maximum-lock-lift": None, "invalid_fields": ["maximum-lock-lift"]}
+    dumped = _describe(locks=[lock]).model_dump(mode="json")
+    assert dumped["locks"] == [lock]
+
+
+def _describe(**fields: Any) -> DescribePlaceResponse:
+    base: dict[str, Any] = {
+        "office_id": "SWT",
+        "name": "FOSS",
+        "location": {},
+        "partial": False,
+        "partial_reasons": [],
+        "parameters": [],
+        "parameter_count": 0,
+        "publishers": [],
+        "ts_ids": [],
+        "source": {"fingerprint": "f" * 64},
+    }
+    return DescribePlaceResponse.model_validate(base | fields)
+
+
+# --- The four descriptions #317 named -------------------------------------------------
+
+
+def test_describe_place_omits_what_its_descriptions_call_omitted() -> None:
+    dumped = _describe().model_dump(mode="json")
+    assert not {"project", "data_at", "last_data_timestamp"} & set(dumped)
+    # An empty list is a different answer from a missing one, and is kept.
+    assert _describe(data_at=[]).model_dump(mode="json")["data_at"] == []
+    # So is an empty project: detail=summary of a project with neither field set.
+    assert _describe(project={}).model_dump(mode="json")["project"] == {}
+
+
+@pytest.mark.parametrize("field", ["project", "partial_reasons", "data_at"])
+def test_describe_place_descriptions_say_omitted(field: str) -> None:
+    text = DescribePlaceResponse.model_fields[field].description or ""
+    assert "omitted" in text.lower() and not _NULL.search(text)
+
+
+@pytest.mark.parametrize("model", [PlaceSummary, DescribePlaceResponse, ListParametersResponse])
+def test_last_data_timestamp_is_described_as_omitted(model: type[BaseModel]) -> None:
+    text = model.model_fields["last_data_timestamp"].description or ""
+    assert "omitted" in text and not _NULL.search(text)
+
+
+def test_data_at_description_names_the_condition_the_code_uses() -> None:
+    # The lookup runs when `ts_ids` is empty, which is not the same as
+    # `parameter_count == 0`: an id that does not parse counts no parameter.
+    text = DescribePlaceResponse.model_fields["data_at"].description or ""
+    assert "`ts_ids` is empty" in text and "[]" in text
+    assert "parameter_count" not in text
+
+
+def test_partial_reasons_lists_every_reason_describe_place_can_add() -> None:
+    text = DescribePlaceResponse.model_fields["partial_reasons"].description or ""
+    for reason in (
+        "not_a_project",
+        "project_lookup_4xx",
+        "project_lookup_empty",
+        "project_lookup_temporary",
+        "data_at_lookup_failed",
+        "lock_lookup_failed",
+    ):
+        assert reason in text, reason
+
+
+# --- `response_shape` in capabilities --------------------------------------------------
+
+
+def test_response_shape_names_every_kept_null() -> None:
+    """Each `_keep_null` field in the models is named; the rule has no silent exception."""
+    text = capability_contract_payload()["response_shape"]
+    kept = {
+        field
+        for value in vars(models).values()
+        if isinstance(value, type) and issubclass(value, CompactDumpMixin)
+        for field in value._keep_null
+    }
+    assert kept == {"value", "timestamp", "summary", "retry_after_ms"}
+    for field in kept:
+        assert f"`{field}`" in text, field
+    assert "upstream records" in text
+
+
+def test_response_shape_does_not_promise_nulls_on_batch_items() -> None:
+    assert not BatchItem._keep_null
+    item = BatchItem(office="SWT", name="FOSS", parameter="Elev", ok=True)
+    assert not {"value", "timestamp"} & set(item.model_dump(mode="json"))
+    assert "`cwms_get_values` item omits them" in capability_contract_payload()["response_shape"]

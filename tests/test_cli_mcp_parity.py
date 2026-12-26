@@ -761,6 +761,7 @@ def test_describe_place_rate_limited_project_parity_real_producer(detail: str, c
     assert cli_data == mcp_data
     assert cli_data["partial"] is True
     assert cli_data["partial_reasons"] == ["project_lookup_temporary"]
+    assert "project" not in cli_data  # omitted, not null (#317)
     assert cli_data["location"]["public-name"] == "Foss Lake"
     assert cli_data["parameters"] == ["Elev"]
 
@@ -779,6 +780,33 @@ def test_describe_place_data_at_parity(configured, monkeypatch, detail) -> None:
     cli_data = _cli_data(DESCRIBE, ["place", "describe", "SWT/FOSS", "--detail", detail])
     mcp_data = _mcp_data("cwms_describe_place", {"office": "SWT", "name": "FOSS", "detail": detail})
     assert cli_data == mcp_data and cli_data["data_at"] == ["GARR"]
+
+
+@pytest.mark.parametrize("detail", ["summary", "full"])
+@pytest.mark.parametrize("data_at", [[], None])
+def test_describe_place_empty_and_missing_data_at_parity(
+    configured, monkeypatch, detail, data_at
+) -> None:
+    """#317: [] (no co-located record publishes) is sent; a missing list (the lookup
+    failed, or the place has series) is left out, as is the absent `project`."""
+    raw = {
+        **_producer_payload(DESCRIBE),
+        "ts_ids": [],
+        "data_at": data_at,
+        "project": None,
+        "last_data_timestamp": None,
+        "partial": True,
+        "partial_reasons": ["not_a_project", "data_at_lookup_failed: upstream_error"],
+    }
+    monkeypatch.setattr(places, "describe_place", lambda *a, **k: copy.deepcopy(raw))
+    cli_data = _cli_data(DESCRIBE, ["place", "describe", "SWT/FOSS", "--detail", detail])
+    mcp_data = _mcp_data("cwms_describe_place", {"office": "SWT", "name": "FOSS", "detail": detail})
+    assert cli_data == mcp_data
+    assert not {"project", "last_data_timestamp"} & set(cli_data)
+    if data_at is None:
+        assert "data_at" not in cli_data
+    else:
+        assert cli_data["data_at"] == []
 
 
 @pytest.mark.parametrize("detail", ["summary", "full"])

@@ -112,17 +112,32 @@ def test_instructions_name_their_final_line_near_the_top() -> None:
     assert "cwms://capabilities" in lines[notice]
 
 
-def test_instructions_put_rules_before_routing_and_references() -> None:
+def test_instructions_put_rules_before_routing() -> None:
     text = server_instructions()
-    assert text.index("\nRULES\n") < text.index("\nROUTING\n") < text.index("\nREFERENCES\n")
+    assert text.index("\nRULES\n") < text.index("\nROUTING\n")
     rules = text[text.index("\nRULES\n") : text.index("\nROUTING\n")]
-    for needle in ("`office`", "`name`", "`parameter`", "not verified", "unasked"):
+    for needle in ("`office`", "`name`", "`parameter`", "`ts_id`", "`publisher`"):
+        assert needle in rules, needle
+    for needle in ("case-sensitive", "not verified", "unasked", "public"):
         assert needle in rules, needle
 
 
-def test_instructions_fit_the_shortest_measured_client_prefix() -> None:
-    # Claude Code cut at 2,048 characters before 2.1.296 (4,096 since).
-    assert len(server_instructions()) <= 2048
+def test_instructions_stay_short_because_some_clients_repeat_them() -> None:
+    # #316: Codex CLI 0.180.0 in code mode adds the whole text to every tool a model looks
+    # up, so each character costs once per tool. Reference detail belongs in
+    # `cwms://capabilities`. (Claude Code cut at 2,048 before 2.1.296; this is well inside.)
+    assert len(server_instructions()) <= 1400
+
+
+def test_the_fallback_the_instructions_name_has_what_they_point_to() -> None:
+    """#316: the tracker URL and defect guidance left the instructions, so a client
+    without resources must be able to reach both through the tool they name."""
+    text = server_instructions()
+    assert "`issues_url`" in text and "`issue_reporting`" in text
+    assert "detail='full'" in text.split("RULES")[0]
+    assert "issues_url" in _section(section_id="capabilities")["capabilities"]
+    full = _section(section_id="capabilities", detail="full")["capabilities"]
+    assert full["issues_url"] and "upstream_error" in full["issue_reporting"]
 
 
 # --------------------------------------------------------------------------

@@ -57,8 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
   imply that every value is an observation. The tools do not read CDA's forecast
   endpoints, but a series they select may hold computed or forecast values (#281).
-- Server instructions are laid out as short rules, routing and references, and name their
-  final line near the top so an agent can tell whether its copy was cut off (#286).
+- Server instructions are laid out as short rules and routing, and name their final line
+  near the top so an agent can tell whether its copy was cut off (#286).
+- Server instructions are about a third shorter (1,347 characters, from 1,993), because
+  Codex CLI in code mode repeats them with every tool a model looks up. The references
+  section is gone: the tracker URL and what counts as a defect are in `issues_url` and
+  `issue_reporting` on `cwms://capabilities`, which `cwms_get_overview_section` with
+  `section_id='capabilities'` and `detail='full'` also returns. The first-call rules and
+  the end marker are unchanged (#316).
 - `cwms_get_overview_section` omits `body` and `next_chunk_id` when they do not apply,
   instead of sending null (#286).
 - Rewrote the README as a short introduction for new users, with a worked example,
@@ -107,6 +113,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Output descriptions said `project`, `data_at` and `last_data_timestamp` are null when
+  they are in fact left out of the response. They now say omitted. `data_at` is described
+  by the condition the code uses (`ts_ids` is empty, not `parameter_count` is 0), and
+  `partial_reasons` lists `data_at_lookup_failed`. `response_shape` on
+  `cwms://capabilities` now names every null that is sent: it had left out history's
+  `summary` and nulls inside upstream records, and read as if `cwms_get_values` items
+  carried a null `value` (#317).
 - A latest-value or profile read that receives fewer rows than CDA reports, or a malformed row
   total, is now a temporary `upstream_error`, as on history. It could pass for an empty
   window (#303).
@@ -121,7 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A search with both `office` and `state` and a bad `limit` offered a retry that could only
   fail. The conflict is now reported first, without a retry (#305).
 - `cwms_describe_place` and `cwms-tools place describe` no longer cache a rate-limited (429)
-  or timed-out (408) project lookup, which left `project` null for 6 hours. The response still
+  or timed-out (408) project lookup, which left `project` out for 6 hours. The response still
   has the location, and `partial_reasons` now says `project_lookup_temporary` instead of
   `project_lookup_4xx`: wait, then retry. Entries cached by earlier versions are ignored (#291).
 - Reading one chunk of an overview section returns the section's title and summary, and

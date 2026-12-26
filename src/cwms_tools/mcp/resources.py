@@ -435,10 +435,13 @@ def capability_contract_payload() -> dict[str, Any]:
         },
         "response_shape": (
             "Optional fields are omitted from responses instead of being sent "
-            "as null; treat a missing key as null. Exception: `value` and "
-            "`timestamp` on value, history and profile readings are sent as explicit "
-            "nulls, and every error carries `retry_after_ms`, null when no delay is known "
-            "or `temporary` is false. A null `value` means no value, unless the same reading has "
+            "as null; treat a missing key as null. Exceptions, sent as explicit nulls: "
+            "`value` and `timestamp` on a `cwms_get_value` reading, a history point and a "
+            "profile sensor (a `cwms_get_values` item omits them); history's `summary` when "
+            "no point is numeric; `retry_after_ms` on every error, null when no delay is "
+            "known or `temporary` is false; and nulls inside upstream records passed "
+            "through (`location`, `project`, `locks`, `raw`). A null `value` means no value, "
+            "unless the same reading has "
             "`malformed: true` (history: the upstream value was not a finite number) or "
             "`error` (profile: that sensor could not be read). Measurements are rounded "
             "to six significant figures, inside upstream records too; coordinates and costs "

@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from fastmcp.tools.base import ToolResult
     from mcp.types import CallToolRequestParams, ReadResourceRequestParams
 
-from cwms_tools import ISSUES_URL
 from cwms_tools import __version__ as PKG_VERSION
 from cwms_tools.core import deadline, overview
 from cwms_tools.core._compact import CompactDumpMixin
@@ -72,33 +71,24 @@ INSTRUCTIONS = f"""\
 {SERVER_TITLE}. Read-only; no forecast endpoints or attachments.
 Start with `cwms://capabilities`. If this text does not end with the line \
 "{INSTRUCTIONS_FINAL_LINE}", your copy was cut: that resource has the full contract. \
-Without resource support, call `cwms_get_overview_section` with `section_id='capabilities'`.
+Without resource support, call `cwms_get_overview_section` with `section_id='capabilities'` \
+(`detail='full'` for all of it).
 
 RULES
-- Place tools (`cwms_describe_place`, `cwms_list_parameters`, `cwms_get_value`, \
-`cwms_get_history`, `cwms_get_profile`, and each item of `cwms_get_values`) need an \
-`office` code AND the case-sensitive catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
+- Wherever `name` is required, supply an `office` code AND the case-sensitive catalog `name` \
+(FTPK, not 'Fort Peck').
 - `parameter` codes are case-sensitive (Elev, Flow-In).
 - Check the returned `ts_id` and `publisher` before calling a value observed. The series is \
 chosen by parameter and publisher rank unless you pass an exact `ts_id`; whether it is \
 observed, computed or forecast is not verified.
-- Offer to report a defect in cwms-tools itself; never file unasked, the tracker is public.
+- Never file a cwms-tools defect unasked: the tracker is public. Offer the user `issues_url`; \
+`issue_reporting` in the full capabilities says what counts.
 
 ROUTING
 - Name only: `cwms_search_places` (gives office + catalog id), then `cwms_describe_place` or \
 `cwms_list_parameters`, then `cwms_get_value` / `cwms_get_history`.
 - Office, id and parameter known: `cwms_get_value`, or `cwms_get_values` for up to 25.
-- Office codes, NW rollups, region hints: `cwms://offices` or `cwms_list_offices`.
-
-REFERENCES
-- `cwms://capabilities`: tools, resources, error codes, limits, fingerprint, and what this \
-server does not do.
-- `cwms://overview`: index of the CWMS orientation document; sections at \
-`cwms://overview/{{section_id}}{{?detail}}`. Without resource support, \
-`cwms_get_overview_section` returns the same content.
-- Defects: {ISSUES_URL} (`issues_url`; guidance in `issue_reporting` on \
-`cwms://capabilities`). Include the error code, `request_id`, `fingerprint` and `version`. \
-Ghost records, NW stubs and a CDA failure reported as `upstream_error` are not defects.
+- Office codes, NW rollups: `cwms_list_offices`. CWMS background: `cwms_get_overview_section`.
 
 {INSTRUCTIONS_FINAL_LINE}"""
 

@@ -253,8 +253,9 @@ Code mode is the usual case for Codex: every model in the catalog we checked was
 tools a model usually looks up.
 
 A Codex lookup returned 4,000 to 8,400 characters per tool. Of that, 1,500 to 4,400 were
-the return type and about 2,000 the server instructions, which come with every tool. All 11
-together were about 65,000 characters, more than Codex's default output limit of 10,000
+the return type and about 2,000 the server instructions, which come with every tool. (The
+instructions have since been cut to about 1,350 characters, see #316; the capture was not
+repeated.) All 11 together were about 65,000 characters, more than Codex's default output limit of 10,000
 tokens, so the middle was cut. Text repeated across tools costs once for each tool looked
 up, and each definition has to make sense alone.
 
