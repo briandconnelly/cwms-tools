@@ -81,7 +81,10 @@ from cwms_tools.mcp.server import build_server
 #: Measured 64,763: ~6.8% headroom under an unchanged ceiling (the maintainer
 #: accepted that over raising it to reach 10%). Sharing the error branch
 #: across tools isn't possible: each outputSchema is a standalone document.
-BUDGET_CHARS = 69_500
+#:
+#: #300 (2026-12-25) added `cwms_get_values`, an eleventh tool, for 7,449 chars: measured
+#: 76,169. It replaces up to 25 calls. All four limits rise by about what it costs.
+BUDGET_CHARS = 77_000
 
 
 #: Per-component ceilings, set deliberately in #142 (2026-10-11) when these
@@ -89,7 +92,8 @@ BUDGET_CHARS = 69_500
 #: chars. Each leaves ~6-36% headroom; output schemas dominate and sit closest.
 #: Output measured 48,003 after #162's `zone` field and #170's `data_at`
 #: landed (2026-10-12); ceiling raised to keep ~6% headroom.
-INPUT_CEILING = 11_000
+#: #300's `cwms_get_values` measured 11,822.
+INPUT_CEILING = 12_000
 #: #188's `coverage` block and `state` echo measured 51,442 (2026-10-13).
 #: #177's typed repairs measured 52,521 (2026-10-13).
 #: #181's `_compact()` measured 48,509 (2026-10-13); lowered to match the
@@ -100,8 +104,9 @@ INPUT_CEILING = 11_000
 #: shorter descriptions: measured 51,484 (2026-12-25; total 68,621).
 #: #302-#309 added hints and notes; #306 cut text repeated on every tool: 51,191
 #: (2026-12-25; total 68,720). See docs/reference.md for what clients show the model.
-OUTPUT_CEILING = 52_000
-DESCRIPTION_CEILING = 4_000
+#: #300's `cwms_get_values` measured 57,169; descriptions 4,374.
+OUTPUT_CEILING = 58_000
+DESCRIPTION_CEILING = 4_500
 
 #: Floors: a subtotal below this means the schema lookup is broken (#142),
 #: not that the surface shrank.

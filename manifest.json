@@ -103,6 +103,10 @@
       "description": "Latest value for a parameter at a place."
     },
     {
+      "name": "cwms_get_values",
+      "description": "Latest values for up to 25 place/parameter items, e.g. to compare lakes."
+    },
+    {
       "name": "cwms_get_history",
       "description": "Read a series across a bounded time window."
     },

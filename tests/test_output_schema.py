@@ -30,6 +30,7 @@ from cwms_tools.core.models import (
     ProfileResponse,
     PublishersForParameterResponse,
     SearchPlacesResponse,
+    ValuesResponse,
     ValueWithContextResponse,
 )
 from cwms_tools.mcp.output_schema import (
@@ -144,6 +145,7 @@ TOOL_SUCCESS_MODELS = {
     "cwms_list_parameters": (ListParametersResponse,),
     "cwms_browse_region": (BrowseRegionResponse,),
     "cwms_get_value": (ValueWithContextResponse,),
+    "cwms_get_values": (ValuesResponse,),
     "cwms_get_history": (HistoryResponse,),
     "cwms_get_profile": (ProfileResponse,),
     "cwms_publishers_for_parameter": (PublishersForParameterResponse,),

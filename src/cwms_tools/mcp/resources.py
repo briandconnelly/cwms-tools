@@ -34,6 +34,7 @@ TOOL_INVENTORY: list[str] = [
     "cwms_describe_place",
     "cwms_list_parameters",
     "cwms_get_value",
+    "cwms_get_values",
     "cwms_get_history",
     "cwms_get_profile",
     "cwms_browse_region",
@@ -122,6 +123,9 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     # rollup repair) if any code is an NW district stub (#183), else
     # `invalid_field` (#163).
     "cwms_publishers_for_parameter": ["ghost_office", "invalid_field", "upstream_error"],
+    # Reads fail per item, in `results[].error` with the codes of `cwms_get_value`; only a
+    # malformed request fails the call, before anything is read (#300).
+    "cwms_get_values": ["invalid_field"],
     "cwms_get_overview_section": ["invalid_field", "not_found", "usage_error"],
     # offices_payload() degrades upstream fetch / cache failures to the documented
     # fallback slice with partial: true; the only producer error path is the per-call
@@ -144,6 +148,7 @@ TOOL_LATENCY: dict[str, str] = {
     "cwms_describe_place": "network",
     "cwms_list_parameters": "network",
     "cwms_get_value": "network",
+    "cwms_get_values": "slow",
     "cwms_get_history": "slow",
     "cwms_get_profile": "slow",
     "cwms_browse_region": "network",
@@ -264,6 +269,7 @@ def capability_contract_payload() -> dict[str, Any]:
                 "cwms_get_value | cwms_get_history",
             ],
             "one_shot": "cwms_get_value",
+            "several_places": "cwms_get_values: up to 25 items, each with its own result.",
             "not_available": "Forecast endpoints and attachments (see does_not, data_provenance).",
         },
         "data_provenance": (
@@ -391,6 +397,10 @@ def capability_contract_payload() -> dict[str, Any]:
                 "the named `levels`, whose names carry no known meaning) or "
                 "`no_flood_side_level` (no watch, action or flood level was evaluated, so "
                 "nothing supports `nominal`)."
+            ),
+            "busy": (
+                "`level_lookup_status: 'busy'`: other level lookups held every place for the "
+                "whole 8 s budget, so this one never started. Retry later."
             ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "

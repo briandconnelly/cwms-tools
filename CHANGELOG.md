@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A threshold lookup that finds 4 others running now waits for a place, within the same 8
+  seconds, instead of giving up at once. If none comes free, `level_lookup_status` is the new
+  value `busy`, not `timed_out` (#300).
 - **Breaking:** search and browse rows carry `co_located_count` at the default
   `detail=summary` instead of the `co_located` list, which could make one page about 3 MB.
   Ask for `detail=full` to get the ids; `cwms-tools region browse` has a new `--detail`
@@ -62,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cwms_get_values`: the latest value at up to 25 places in one call, optionally compared with
+  each place's levels. Every item has its own value, status or error, and crossed, not crossed
+  and unresolved levels are listed apart. The CLI's `value get` already takes several ids (#300).
 - A search for several words that matches no name suggests a shorter query in `query_hint`,
   in the same scope. The `query` description now says that the words must appear together (#302).
 - `cwms_get_value` has a `note` when the window holds no value, and `cwms_get_profile` counts

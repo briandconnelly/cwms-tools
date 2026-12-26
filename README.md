@@ -99,6 +99,7 @@ The server exposes task-level tools:
 | `cwms_describe_place` | Location, project, parameter and publisher details in one call. |
 | `cwms_list_parameters` | Parameters published at a location, grouped by publisher. |
 | `cwms_get_value` | The latest value, optionally with threshold status. |
+| `cwms_get_values` | The latest value at up to 25 places in one call, e.g. to compare lakes. |
 | `cwms_get_history` | Values across a bounded time window. |
 | `cwms_get_profile` | A depth profile of one parameter from the sensors on one string. |
 | `cwms_browse_region` | One office's locations, filtered by state, bounding box or kind. |

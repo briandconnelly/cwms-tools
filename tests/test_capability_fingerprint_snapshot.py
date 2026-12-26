@@ -163,6 +163,7 @@ def test_fingerprint_uses_real_tool_schema_not_inventory_names() -> None:
         "cwms_list_parameters",
         "cwms_browse_region",
         "cwms_get_value",
+        "cwms_get_values",
         "cwms_get_history",
         "cwms_publishers_for_parameter",
         "cwms_get_overview_section",

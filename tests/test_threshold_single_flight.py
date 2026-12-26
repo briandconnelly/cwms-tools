@@ -122,8 +122,8 @@ def test_a_later_caller_joins_the_lookup_and_each_classifies_its_own_observation
     calls = {"n": 0}
     real_start = values._start_flight
 
-    def counting_start(key):
-        flight = real_start(key)
+    def counting_start(key, **kwargs):
+        flight = real_start(key, **kwargs)
         calls["n"] += 1
         if calls["n"] >= 2:
             joined.set()
@@ -155,15 +155,41 @@ def test_a_later_caller_joins_the_lookup_and_each_classifies_its_own_observation
     assert high[0][0]["delta"] == 50.0
 
 
-def test_distinct_keys_are_capped_and_refused_immediately(upstream) -> None:
+def _fill_registry() -> None:
     for i in range(values.MAX_PENDING_LOOKUPS):
         assert _call(at=AT + timedelta(seconds=i))[2] == "timed_out"
+
+
+def test_distinct_keys_are_capped_and_a_refused_one_is_busy(upstream) -> None:
+    _fill_registry()
     started = time.monotonic()
-    out = _call(timeout=10.0, at=AT + timedelta(days=1))
-    assert time.monotonic() - started < SLACK_S  # unfixed: waits the whole 10 s
-    assert out == ([], "unknown", "timed_out", [], None)
+    out = _call(timeout=0.2, at=AT + timedelta(days=1))
+    assert 0.2 <= time.monotonic() - started < 0.2 + SLACK_S  # one budget, not one per stage
+    assert out == ([], "unknown", "busy", [], None)
     assert upstream.lists == values.MAX_PENDING_LOOKUPS
     assert values.pending_lookups() == values.MAX_PENDING_LOOKUPS
+
+
+def test_a_new_key_waits_for_a_place(upstream) -> None:
+    _fill_registry()
+    threading.Timer(0.2, upstream.gate.set).start()
+    assert _call(timeout=10.0, at=AT + timedelta(days=1))[2] == "computed"
+
+
+def test_the_caller_deadline_bounds_the_wait_for_a_place(upstream, monkeypatch) -> None:
+    _fill_registry()
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "0.2")
+    started = time.monotonic()
+    with deadline.scope():
+        assert _call(timeout=10.0, at=AT + timedelta(days=1))[2] == "busy"
+    assert time.monotonic() - started < 0.2 + SLACK_S
+
+
+def test_a_running_key_is_joined_even_at_the_cap(upstream) -> None:
+    _fill_registry()
+    threading.Timer(0.2, upstream.gate.set).start()
+    assert _call(timeout=10.0, at=AT)[2] == "computed"
+    assert upstream.lists == values.MAX_PENDING_LOOKUPS  # joined, not started again
 
 
 def test_registry_empties_after_success_failure_and_late_completion(upstream) -> None:
@@ -375,8 +401,8 @@ def test_a_thread_start_failure_signals_joiners_and_clears_the_entry(upstream, m
     real_start = values._start_flight
     calls = {"n": 0}
 
-    def counting_start(key):
-        flight = real_start(key)
+    def counting_start(key, **kwargs):
+        flight = real_start(key, **kwargs)
         calls["n"] += 1
         joined.set()  # only a joiner returns: the starter's call raises
         return flight
@@ -619,8 +645,8 @@ def test_joiners_share_outcomes_and_each_classifies_its_own_observation(monkeypa
     starts_lock = threading.Lock()
     real_start = values._start_flight
 
-    def counting_start(key):
-        flight = real_start(key)
+    def counting_start(key, **kwargs):
+        flight = real_start(key, **kwargs)
         with starts_lock:
             starts["n"] += 1
             if starts["n"] >= 2:
