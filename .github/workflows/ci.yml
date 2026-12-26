@@ -25,14 +25,12 @@ jobs:
         os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         include:
-          - os: macos-latest
-            python-version: "3.14"
           # Intel macOS takes the cryptography<49 marker path in pyproject.toml.
           - os: macos-15-intel
             python-version: "3.14"
           - os: windows-latest
             python-version: "3.14"
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv and Python ${{ matrix.python-version }}
@@ -69,6 +67,19 @@ jobs:
         with:
           name: coverage-xml
           path: coverage.xml
+
+  # Apple Silicon runs the same steps but must not feed `CI success` or `build`:
+  # GitHub often has no arm64 macOS runner free and cancels the job unstarted,
+  # which blocked merges with no test failure. Look at a red result here before
+  # merging: it is a real failure if any step ran.
+  test-apple-silicon:
+    name: Test (py${{ matrix.python-version }} / ${{ matrix.os }}, non-blocking)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-latest]
+        python-version: ["3.14"]
+    steps: *test-steps
 
   build:
     name: Build distributions
