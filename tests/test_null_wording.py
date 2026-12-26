@@ -36,7 +36,8 @@ _Kept = tuple[type[CompactDumpMixin], str]
 #: A `dict[str, Any]` field passed through verbatim, inner nulls included.
 _PASSTHROUGH = "passthrough"
 
-#: (tool, output property or "<docstring>") -> the null its description means.
+#: (tool, label) -> the null its description means. The label is a property name,
+#: "<docstring>", or a model-level label from `_mentions`.
 REVIEWED: dict[tuple[str, str], _Kept | str] = {
     ("cwms_describe_place", "locks"): _PASSTHROUGH,
     ("cwms_get_history", "malformed"): (HistoryPoint, "value"),
@@ -46,20 +47,28 @@ REVIEWED: dict[tuple[str, str], _Kept | str] = {
 }
 
 
-def _mentions(node: Any, prop: str | None, out: set[str]) -> None:
+def _mentions(node: Any, label: str, out: set[str]) -> None:
+    """Record the label of every description under `node` that says null.
+
+    A property's description is filed under the property's name; a model's own
+    description under `<schema>` for the root or `$defs.<Model>` for a nested one.
+    """
     if isinstance(node, dict):
         text = node.get("description")
-        if prop is not None and isinstance(text, str) and _NULL.search(text):
-            out.add(prop)
+        if isinstance(text, str) and _NULL.search(text):
+            out.add(label)
         for key, value in node.items():
             if key == "properties" and isinstance(value, dict):
                 for name, sub in value.items():
                     _mentions(sub, name, out)
+            elif key == "$defs" and isinstance(value, dict):
+                for name, sub in value.items():
+                    _mentions(sub, f"$defs.{name}", out)
             else:
-                _mentions(value, prop, out)
+                _mentions(value, label, out)
     elif isinstance(node, list):
         for item in node:
-            _mentions(item, prop, out)
+            _mentions(item, label, out)
 
 
 def _null_mentions() -> set[tuple[str, str]]:
@@ -67,8 +76,8 @@ def _null_mentions() -> set[tuple[str, str]]:
     for tool in asyncio.run(build_server().list_tools()):
         wire = tool.to_mcp_tool().model_dump(by_alias=True, mode="json")
         props: set[str] = set()
-        _mentions(wire["outputSchema"], None, props)
-        _mentions(wire["inputSchema"], None, props)
+        _mentions(wire["outputSchema"], "<schema>", props)
+        _mentions(wire["inputSchema"], "<schema>", props)
         found |= {(tool.name, prop) for prop in props}
         if _NULL.search(wire["description"]):
             found.add((tool.name, "<docstring>"))
@@ -77,8 +86,16 @@ def _null_mentions() -> set[tuple[str, str]]:
 
 def test_the_scan_finds_a_mention_that_is_known_to_be_there() -> None:
     out: set[str] = set()
-    _mentions({"properties": {"a": {"description": "Null if unset."}, "b": {}}}, None, out)
-    assert out == {"a"}
+    schema = {
+        "description": "Root: null when empty.",
+        "properties": {"a": {"description": "Null if unset."}, "b": {}},
+        "$defs": {
+            "Inner": {"description": "Nulled on failure.", "properties": {"c": {}}},
+            "Quiet": {"description": "Omitted when unset."},
+        },
+    }
+    _mentions(schema, "<schema>", out)
+    assert out == {"<schema>", "a", "$defs.Inner"}
     assert ("cwms_get_history", "summary") in _null_mentions()
 
 
