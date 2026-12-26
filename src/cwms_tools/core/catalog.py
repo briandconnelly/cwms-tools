@@ -238,6 +238,15 @@ def _row_latest_time(row: dict[str, Any]) -> str | None:
     return best if best is not None else _later(None, row.get("latest-time"))
 
 
+def _location_ts_like(location: str) -> str:
+    return f"^{re.escape(location)}\\."
+
+
+def location_ts_ids_cached(office_id: str, location: str) -> bool:
+    """True iff `ts_ids_for_location(office_id, location)` would answer from the cache."""
+    return ts_catalog_cached(office_id, like=_location_ts_like(location))
+
+
 def ts_ids_for_location(
     office_id: str,
     location: str,
@@ -250,7 +259,7 @@ def ts_ids_for_location(
     full office catalog (tens of thousands of rows for NWDM) every time
     `value get` or `value history` resolves a canonical ts_id.
     """
-    like = f"^{re.escape(location)}\\."
+    like = _location_ts_like(location)
     payload = get_timeseries_catalog(office_id, like=like, use_cache=use_cache)
     out: list[str] = []
     seen: set[str] = set()
@@ -277,7 +286,7 @@ def freshness_for_location(
     None when CDA gives no observation time. Cheap to compute since the catalog payload
     is already cached.
     """
-    like = f"^{re.escape(location)}\\."
+    like = _location_ts_like(location)
     payload = get_timeseries_catalog(
         office_id, like=like, include_extents=True, use_cache=use_cache
     )
@@ -552,6 +561,8 @@ def _iter_ts_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def match_tier(name: str, public_name: str | None, query: str) -> int:
     """How exactly a location matches `query`, any case: 0 its id, 1 its public name, else 2."""
     wanted = query.strip().casefold()
+    if not wanted:
+        return 2
     if name.casefold() == wanted:
         return 0
     return 1 if (public_name or "").casefold() == wanted else 2
@@ -798,6 +809,7 @@ __all__ = [
     "location_catalog_cached",
     "location_catalog_row",
     "location_not_found_error",
+    "location_ts_ids_cached",
     "sibling_data_at",
     "siblings_with_data",
     "suggest_location",

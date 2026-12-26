@@ -17,7 +17,7 @@ import responses
 
 from cwms_tools.core import levels, offices, places, session, shaping, timeseries, values
 from cwms_tools.core.cache import Cache, set_cache
-from cwms_tools.core.errors import RepairIntent, resolve_repair_intent
+from cwms_tools.core.errors import CwmsToolsError, RepairIntent, resolve_repair_intent
 from cwms_tools.core.models import Detail, StatusClass
 from tests.surface_harness import (
     API_ROOT,
@@ -258,6 +258,20 @@ def test_exact_ts_id_miss_in_a_stale_catalog_is_checked_again() -> None:
         # The fresh catalog replaced the stale one, so the next read needs no new request.
         assert timeseries.select_series("SWT", "FOSS", "Elev", ts_id=OTHER) == chosen
         assert len(mocked.calls) == 2
+
+
+def test_exact_ts_id_miss_in_a_catalog_just_read_is_not_checked_again() -> None:
+    with responses.RequestsMock() as mocked:
+        mocked.add(
+            responses.GET,
+            f"{API_ROOT}catalog/TIMESERIES",
+            json={"entries": [{"name": TS_ID}]},
+        )
+        for reads in (1, 2):  # nothing cached; then cached, so read once more
+            with pytest.raises(CwmsToolsError) as exc:
+                timeseries.select_series("SWT", "FOSS", "Elev", ts_id=OTHER)
+            assert exc.value.envelope.code == "not_found"
+            assert len(mocked.calls) == reads
 
 
 def test_malformed_catalog_ids_are_not_alternatives() -> None:
@@ -544,6 +558,14 @@ def test_bad_limit_with_a_valid_scope_still_offers_a_retry_that_runs(monkeypatch
     out = mcp("cwms_search_places", {"query": "FOSS", "state": "OK", "limit": 0})
     repair = out["error"]["repair"]
     assert "results" in mcp(repair["tool"], repair["arguments"])
+
+
+@pytest.mark.parametrize("query", ["", "  "])
+def test_a_blank_query_matches_no_name_exactly(query) -> None:
+    named = {"office_id": "SWT", "name": "FOSS", "public_name": "Foss Lake", "parameter_count": 20}
+    unnamed = {"office_id": "SWT", "name": "X1", "public_name": None, "parameter_count": 1}
+    ranked = sorted([unnamed, named], key=lambda r: places._match_rank(r, query))
+    assert [r["name"] for r in ranked] == ["FOSS", "X1"]
 
 
 def test_confirmed_data_leads_unchecked_matches_of_the_same_tier() -> None:
