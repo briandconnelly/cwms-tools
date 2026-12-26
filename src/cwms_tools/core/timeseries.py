@@ -267,7 +267,7 @@ def select_series(
     With `ts_id`, exactly that series or an error, never another one (#295). Otherwise
     the canonical (highest-ranked) one, with the number of candidates passed over.
 
-    One catalog fetch (a second when `ts_id` is missing from it), three failure
+    One catalog fetch (a second when `ts_id` is missing from a cached one), three failure
     branches (#96/#163):
     A. the location publishes other parameters -> `not_found` naming them, with
        a same-tool intent on the closest published code;
@@ -284,8 +284,11 @@ def select_series(
     per-sensor rows): a ghost location then raises `ghost_location` without the
     office-wide enrichment that builds the sibling repair (no repair, generic text).
     """
+    may_be_stale = (
+        ts_id is not None and use_cache and catalog.location_ts_ids_cached(office, location)
+    )
     ts_ids = catalog.ts_ids_for_location(office, location, use_cache=use_cache)
-    if ts_id is not None and use_cache and ts_id not in ts_ids:
+    if may_be_stale and ts_id not in ts_ids:
         # The catalog is cached for hours, so a series published since then is missing
         # from it. Read it again before saying the id is not published.
         ts_ids = catalog.ts_ids_for_location(office, location, use_cache=False)
