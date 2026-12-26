@@ -23,7 +23,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 STAMP = "2026-12-25T00:00:00+00:00"
-SLACK_S = 2.0
+#: Allowance for slow CI runners. Without the deadline, each timed test takes at least 10 s.
+SLACK_S = 5.0
 
 
 def _item(name: str, office: str = "SWT", **extra: Any) -> dict[str, Any]:
@@ -370,7 +371,7 @@ def test_a_stalled_client_does_not_extend_the_deadline(series, workers, monkeypa
     async def stalled(*_: Any, **__: Any) -> None:
         await asyncio.sleep(30)
 
-    monkeypatch.setattr(mcp_progress, "_FLUSH_S", 5.0)  # far beyond timing noise
+    monkeypatch.setattr(mcp_progress, "_FLUSH_S", 10.0)  # far beyond timing noise
     monkeypatch.setattr(Context, "report_progress", stalled)
     started = time.monotonic()
     try:

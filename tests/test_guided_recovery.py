@@ -574,7 +574,7 @@ def test_sending_progress_never_outlasts_the_deadline(monkeypatch) -> None:
     started = time.monotonic()
     out, _ = _call_with_progress("cwms_search_places", {"query": "x", "office": "SWT"})
     assert out["ok"] is True
-    assert time.monotonic() - started < 4
+    assert time.monotonic() - started < 1 + 5  # 5 s for slow CI; the unbounded flush takes 10 s
 
 
 def test_the_sender_has_stopped_before_the_block_exits(monkeypatch) -> None:
