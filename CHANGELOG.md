@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The error for a rejected MCP call names at most five of the problems, then counts the rest,
+  so a wholly malformed batch gets a short answer (#300).
 - A threshold lookup that finds 4 others running now waits for a place, within the same 8
   seconds, instead of giving up at once. If none comes free, `level_lookup_status` is the new
   value `busy`, not `timed_out` (#300).

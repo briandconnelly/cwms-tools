@@ -134,6 +134,21 @@ def test_a_malformed_reading_fails_only_its_own_item(series, monkeypatch) -> Non
     assert b["error"]["code"] == "wrapper_bug"
 
 
+@pytest.mark.parametrize("broken", [{}, {"thresholds_active": [{}]}])
+def test_an_unusable_payload_fails_only_its_own_item(broken, series, monkeypatch) -> None:
+    series["A"] = 1.0
+    real = values.get_value
+
+    def get_value(office: str, name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        out = real(office, "A", *args, **kwargs)
+        return out if name == "A" else ({**out, **broken} if broken else {})
+
+    monkeypatch.setattr(values, "get_value", get_value)
+    a, b = _ok([_item("A"), _item("B")], with_status=True)["results"]
+    assert a["value"] == 1.0
+    assert (b["name"], b["error"]["code"]) == ("B", "wrapper_bug")
+
+
 def test_without_status_no_item_mentions_thresholds(series, level_values) -> None:
     series["A"] = 1.0
     out = _ok([_item("A")])
@@ -148,19 +163,43 @@ def test_crossed_not_crossed_and_unresolved_stay_apart(series, level_values) -> 
     high, low, empty = out["results"]
     assert high["thresholds_crossed"] == [
         {
-            "specified_level_id": "Top of Conservation",
+            "level_id": "High.Elev.Inst.0.Top of Conservation",
             "value": 50.0,
             "delta": 50.0,
             "zone": levels.level_zone("Top of Conservation"),
         }
     ]
-    assert high["thresholds_not_crossed"] == ["Top of Flood"]
+    assert high["thresholds_not_crossed"] == ["High.Elev.Inst.0.Top of Flood"]
     assert low["thresholds_crossed"] == []
-    assert low["thresholds_not_crossed"] == ["Top of Flood", "Top of Conservation"]
+    assert low["thresholds_not_crossed"] == [
+        "Low.Elev.Inst.0.Top of Flood",
+        "Low.Elev.Inst.0.Top of Conservation",
+    ]
     # No value: nothing was compared, so nothing may read as "not crossed".
     assert empty["thresholds_not_crossed"] == []
     assert (empty["status_class"], empty["level_lookup_status"]) == ("unknown", "skipped")
     assert out["counts"]["status_unknown"] == 1
+
+
+def test_levels_that_share_a_name_can_be_told_apart(series, monkeypatch) -> None:
+    """Live, `Top of Dam` at SPK's Oroville Dam exists for two durations."""
+    series["A"] = 100.0
+    numbers = {"A.Elev.Inst.0.Top of Dam": 90.0, "A.Elev.Inst.1Hour.Top of Dam": 110.0}
+    rows = [
+        {
+            "location-level-id": level_id,
+            "specified-level-id": "Top of Dam",
+            "level-date": "2000-01-01T00:00:00Z",
+        }
+        for level_id in numbers
+    ]
+    monkeypatch.setattr(levels, "list_levels", lambda *a, **k: rows)
+    monkeypatch.setattr(
+        levels, "fetch_level_value", lambda i, **k: {"value": numbers[i], "unit": "ft"}
+    )
+    item = _ok([_item("A")], with_status=True)["results"][0]
+    assert [t["level_id"] for t in item["thresholds_crossed"]] == ["A.Elev.Inst.0.Top of Dam"]
+    assert item["thresholds_not_crossed"] == ["A.Elev.Inst.1Hour.Top of Dam"]
 
 
 def test_an_unresolved_level_is_never_not_crossed(series, level_values) -> None:
@@ -168,7 +207,7 @@ def test_an_unresolved_level_is_never_not_crossed(series, level_values) -> None:
     level_values |= {"Top of Flood": 200.0, "Top of Conservation": None}
     out = _ok([_item("A")], with_status=True)
     item = out["results"][0]
-    assert item["thresholds_not_crossed"] == ["Top of Flood"]
+    assert item["thresholds_not_crossed"] == ["A.Elev.Inst.0.Top of Flood"]
     assert item["thresholds_unresolved"] == ["A.Elev.Inst.0.Top of Conservation"]
     assert (item["status_class"], item["level_lookup_status"]) == ("unknown", "partial")
     assert out["counts"]["status_unknown"] == 1

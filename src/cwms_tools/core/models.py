@@ -675,7 +675,7 @@ class ValueRequest(BaseModel):
 class CrossedThreshold(CompactDumpMixin, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    specified_level_id: str
+    level_id: str
     value: float
     delta: float
     zone: Literal["flood", "action", "watch", "nominal"] | None = None

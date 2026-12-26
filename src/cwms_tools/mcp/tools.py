@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from cwms_tools.core import (
     batch,
@@ -871,18 +871,16 @@ async def _read_batch(
                     _repair_call=("cwms_get_value", call),
                     _own_budget=False,
                 )
-        except Exception:  # a bug in one item must not discard the others
-            raw = error_ref(unexpected_wrapper_error())
-        progress.step()
-        if not isinstance(raw, ErrorRef):
+            if isinstance(raw, ErrorRef):
+                return batch.error_item(item, raw.error)
             shaped = batch.value_item(item, raw, with_status=with_status)
-            try:
-                BatchItem.model_validate(shaped)
-            except ValidationError:  # e.g. an upstream unit that is not text
-                raw = error_ref(unexpected_wrapper_error())
-            else:
-                return shaped
-        return batch.error_item(item, raw.error)
+            BatchItem.model_validate(shaped)  # e.g. an upstream unit that is not text
+        except Exception:  # a bug in one item must not discard the others
+            return batch.error_item(item, error_ref(unexpected_wrapper_error()).error)
+        else:
+            return shaped
+        finally:
+            progress.step()
 
     with deadline.scope():
         async with notifications():

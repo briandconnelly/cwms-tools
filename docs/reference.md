@@ -168,12 +168,13 @@ item failed. In `counts`, `requested` is `ok` plus `failed`, `empty` counts the 
 with no value in the window, and `status_unknown` the `ok` items whose `status_class` is
 `unknown`.
 
-With `with_status`, each `ok` item sorts the levels into three lists:
+With `with_status`, each `ok` item sorts the levels into three lists. They use full level ids,
+because two levels at one place can share a name:
 
 | Field | Levels |
 | --- | --- |
-| `thresholds_crossed` | The value is at or above these. Has the level's value and the difference. |
-| `thresholds_not_crossed` | The value is below these. Names only. |
+| `thresholds_crossed` | The value is at or above these. Has the level's id, its value and the difference. |
+| `thresholds_not_crossed` | The value is below these. Level ids only. |
 | `thresholds_unresolved` | Apply here, but could not be compared. Level ids only. |
 
 A level in none of the lists is not established: the place may not define it, or
@@ -181,7 +182,8 @@ A level in none of the lists is not established: the place may not define it, or
 
 All items share one call deadline (60 seconds by default). Items read by then are returned,
 and the rest fail with a temporary `upstream_error`. A call reads at most half of
-`CWMS_TOOLS_WORKERS` items at a time, so other calls can continue.
+`CWMS_TOOLS_WORKERS` items at a time, rounded up. With 2 or more workers, that leaves some
+for other calls.
 
 With `with_status`, 25 Oklahoma reservoirs took 45 seconds with nothing cached (2026-12-25), and
 3 of their lookups timed out. Send fewer items if your client gives up sooner.

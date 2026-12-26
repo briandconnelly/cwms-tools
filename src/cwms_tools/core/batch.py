@@ -58,7 +58,10 @@ def _identity(item: ValueRequest) -> dict[str, Any]:
 
 
 def value_item(item: ValueRequest, payload: dict[str, Any], *, with_status: bool) -> dict[str, Any]:
-    """One successful read, with thresholds split so that nothing unknown looks "not crossed"."""
+    """One successful read, with thresholds split so that nothing unknown looks "not crossed".
+
+    Levels go by full id: two at one place can share a `specified_level_id`.
+    """
     out = {**_identity(item), "ok": True, **{k: payload[k] for k in SHARED_FIELDS}}
     if not with_status:
         return out
@@ -67,13 +70,11 @@ def value_item(item: ValueRequest, payload: dict[str, Any], *, with_status: bool
         **out,
         **{k: payload[k] for k in STATUS_FIELDS},
         "thresholds_crossed": [
-            {k: t.get(k) for k in ("specified_level_id", "value", "delta", "zone")}
+            {k: t.get(k) for k in ("level_id", "value", "delta", "zone")}
             for t in active
             if t["relation"] != "below"
         ],
-        "thresholds_not_crossed": [
-            t["specified_level_id"] for t in active if t["relation"] == "below"
-        ],
+        "thresholds_not_crossed": [t["level_id"] for t in active if t["relation"] == "below"],
         "thresholds_unresolved": [t["level_id"] for t in payload["thresholds_unresolved"]],
     }
 

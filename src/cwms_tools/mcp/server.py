@@ -76,8 +76,8 @@ Without resource support, call `cwms_get_overview_section` with `section_id='cap
 
 RULES
 - Place tools (`cwms_describe_place`, `cwms_list_parameters`, `cwms_get_value`, \
-`cwms_get_history`, `cwms_get_profile`) need an `office` code AND the case-sensitive \
-catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
+`cwms_get_history`, `cwms_get_profile`, and each item of `cwms_get_values`) need an \
+`office` code AND the case-sensitive catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
 - `parameter` codes are case-sensitive (Elev, Flow-In).
 - Check the returned `ts_id` and `publisher` before calling a value observed. The series is \
 chosen by parameter and publisher rank unless you pass an exact `ts_id`; whether it is \
@@ -289,7 +289,8 @@ _PLAIN_ARGUMENT_NAME = re.compile(r"[A-Za-z_]{1,40}")
 def _argument_error(exc: PydanticValidationError, *, valid: Iterable[str]) -> CwmsToolsError:
     """`invalid_field` for a call whose arguments do not fit the tool's schema (#285).
 
-    `details` describes the first problem and `message` names every one. Received
+    `details` describes the first problem and `message` names up to `_MAX_PROBLEMS`,
+    then counts the rest. Received
     text is never repeated, only numbers: text that failed validation could be
     anything, a misplaced secret included.
     """
