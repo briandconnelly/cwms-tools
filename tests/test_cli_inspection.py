@@ -166,3 +166,9 @@ def test_every_typer_command_has_a_schema_entry_with_matching_options() -> None:
 
         stale = schema_option_names - real_option_names
         assert not stale, f"{path}: schema advertises options that don't exist: {stale}"
+
+
+def test_schema_says_the_publisher_parameter_is_case_sensitive() -> None:
+    commands = _invoke_json(["schema"])["commands"]
+    command = next(c for c in commands if c["path"] == "cwms-tools publisher for-parameter")
+    assert command["arguments"][0]["help"].startswith("Case-sensitive")

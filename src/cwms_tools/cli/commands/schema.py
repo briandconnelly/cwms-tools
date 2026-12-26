@@ -531,7 +531,13 @@ def _commands() -> list[dict[str, Any]]:
             "output_class": "record",
             "reads_stdin": False,
             "latency_class": "network",
-            "arguments": [_arg("parameter", "string", help="Parameter code, e.g. Elev.")],
+            "arguments": [
+                _arg(
+                    "parameter",
+                    "string",
+                    help="Case-sensitive parameter code (Elev, not elev; Flow-In).",
+                )
+            ],
             "options": [
                 _opt(
                     "--office",
