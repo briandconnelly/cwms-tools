@@ -84,7 +84,10 @@ from cwms_tools.mcp.server import build_server
 #:
 #: #300 (2026-12-25) added `cwms_get_values`, an eleventh tool, for 7,449 chars: measured
 #: 76,169. It replaces up to 25 calls. All four limits rise by about what it costs.
-BUDGET_CHARS = 77_000
+#:
+#: #306 (2026-12-26) dropped class docstrings that repeated the fields using them:
+#: measured 75,457.
+BUDGET_CHARS = 76_500
 
 
 #: Per-component ceilings, set deliberately in #142 (2026-10-11) when these
@@ -106,7 +109,8 @@ INPUT_CEILING = 12_000
 #: (2026-12-25; total 68,720). See docs/reference.md for what clients show the model.
 #: Lowered from 52,000 to 51,500 to hold the #306 reduction, then raised for #300's
 #: `cwms_get_values`: measured 57,169; descriptions 4,374.
-OUTPUT_CEILING = 58_000
+#: #306's docstring cut measured 56,384 (from 57,149); lowered to hold it.
+OUTPUT_CEILING = 56_500
 DESCRIPTION_CEILING = 4_500
 
 #: Floors: a subtotal below this means the schema lookup is broken (#142),
