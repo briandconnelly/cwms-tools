@@ -96,6 +96,8 @@ INPUT_CEILING = 11_000
 #: total's ~6.8% headroom.
 #: #285 made `ok`, `temporary` and `retry_after_ms` required; measured 51,730
 #: (2026-12-25), under an unchanged ceiling.
+#: #294-#305 added `status_unknown`, `ts_id_alternatives_count` and more, paid for by
+#: shorter descriptions: measured 51,484 (2026-12-25; total 68,621).
 OUTPUT_CEILING = 52_000
 DESCRIPTION_CEILING = 4_000
 

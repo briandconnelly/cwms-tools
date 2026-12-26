@@ -52,8 +52,9 @@ $ cwms-tools --json value get NWDM/FTPK/Elev
   data model as they go.
 
 It does not read CWMS forecast endpoints or write data. Values come from an ordinary CWMS
-timeseries chosen by parameter and publisher; the tools do not verify whether that series is
-observed, computed or forecast, so check the `ts_id` and `publisher` in the response.
+timeseries chosen by parameter and publisher, or the exact one you name. The tools do not
+verify whether that series is observed, computed or forecast, so check the `ts_id` and
+`publisher` in the response.
 
 ## Use with an AI agent (MCP)
 

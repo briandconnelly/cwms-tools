@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** search and browse rows carry `co_located_count` at the default
+  `detail=summary` instead of the `co_located` list, which could make one page about 3 MB.
+  Ask for `detail=full` to get the ids; `cwms-tools region browse` has a new `--detail`
+  for that. `data_at` is unchanged (#296).
+- **Breaking:** `status_class` is `nominal` only when at least one watch, action or flood
+  level was evaluated. A ladder of floors or unrecognized names alone is now `unknown` (#294).
+- `cwms_search_places` and `place search` rank an exact catalog id, then an exact public
+  name, ahead of partial matches with more parameters. Records with no data still sort
+  last. A search cursor from an earlier version may return `invalid_cursor`; restart
+  without it (#297).
 - Seasonal levels are read through cwms-python's `get_level_as_timeseries` again.
   The workaround for cwms-python #286 made an equivalent request, so values do not
   change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
@@ -50,6 +60,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ts_id` on `cwms_get_value` and `cwms_get_history` (`--ts-id` on `value get` and
+  `value history`) reads exactly that series. One that does not match the place and
+  parameter, or is not published there, is an error; no other series is substituted.
+  When the series is selected automatically, `ts_id_alternatives_count` says how many
+  others matched (#295).
+- `status_unknown` explains a `status_class` of `unknown` when every level was read: a
+  `reason`, and the crossed `levels` whose names are not recognized (#301).
+- The history `summary` has `first_timestamp` and `last_timestamp`, the span that `delta`
+  covers. In a sparse window that is shorter than the window requested (#298).
+- A search that found data in cached offices reports how many other curated offices it did
+  not search, in `offices_not_searched_count`, with an optional `repair_hint` to search
+  them (#297).
+- `cwms_publishers_for_parameter` suggests similar published codes in
+  `parameter_suggestions` when nothing matched, and says that codes are case-sensitive (#299).
 - `cwms-tools mcp serve --allowed-host HOST` (repeatable) for the streamable-http
   transport. Since 0.12.0 raised the FastMCP floor to 4.2.9, a server on the default
   loopback bind answers `421 Misdirected Request` when a reverse proxy or tunnel
@@ -63,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- At `detail=full`, `_observed_publishers_by_office` listed every publisher under every
+  office. Each office now lists its own (#304).
+- A search with both `office` and `state` and a bad `limit` offered a retry that could only
+  fail. The conflict is now reported first, without a retry (#305).
 - `cwms_describe_place` and `cwms-tools place describe` no longer cache a rate-limited (429)
   or timed-out (408) project lookup, which left `project` null for 6 hours. The response still
   has the location, and `partial_reasons` now says `project_lookup_temporary` instead of

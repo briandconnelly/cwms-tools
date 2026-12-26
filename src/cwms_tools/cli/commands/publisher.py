@@ -26,7 +26,7 @@ app = typer.Typer(
 def for_parameter(
     parameter: Annotated[
         str,
-        typer.Argument(help="Parameter code (e.g. Elev, Flow-In, Flow-Out, Stage)."),
+        typer.Argument(help="Case-sensitive parameter code (Elev, not elev; Flow-In)."),
     ],
     office: Annotated[
         list[str] | None,

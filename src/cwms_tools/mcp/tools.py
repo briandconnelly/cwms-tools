@@ -33,6 +33,7 @@ from cwms_tools.core import (
     places,
     publishers_index,
     shaping,
+    timeseries,
     timeutil,
     values,
 )
@@ -80,6 +81,10 @@ _CURSOR_HINT = (
 )
 _PARAMETER_HINT = (
     "Parameter code (e.g. Temp-Water, Elev, Flow-In). Case-sensitive; see `cwms_list_parameters`."
+)
+_TS_ID_HINT = (
+    "Exact series to read, from `cwms_describe_place` `ts_ids`; must match `name` and "
+    "`parameter`. Omit to auto-select by publisher rank."
 )
 _UNIT_HINT = "Unit system: 'EN' (ft, cfs) or 'SI' (m, cms)."
 
@@ -253,10 +258,8 @@ def register_place_tools(mcp: FastMCP) -> None:
             str | None,
             "Filter to locations publishing this parameter; ghost parents "
             "with a `data_at` match are kept. Confirmed non-matches counted in "
-            "`nearby_non_matching_count` (barren rows unresolved by a failed sibling lookup, "
-            "see `sibling_lookup_failed` in `partial_reasons`, may be in neither); if all "
-            "matches drop and no office read publishes it, may add "
-            "`parameter_suggestions`.",
+            "`nearby_non_matching_count`; if all matches drop and no office read "
+            "publishes it, may add `parameter_suggestions`.",
         ] = None,
         limit: Annotated[
             int,
@@ -275,7 +278,8 @@ def register_place_tools(mcp: FastMCP) -> None:
         `cwms_describe_place`, `cwms_list_parameters`, or `cwms_get_value`/
         `cwms_get_history` instead.
 
-        Data-bearing records sort first; ghosts carry `data_at` hints.
+        Records with data (own, or at a `data_at` sibling) sort first, exact id or
+        public-name matches leading.
         """
         raw = await _safe(
             places.search_places,
@@ -285,7 +289,9 @@ def register_place_tools(mcp: FastMCP) -> None:
             parameter=parameter,
             limit=limit,
             cursor=cursor,
-            _precheck=lambda: places.validate_limit(limit, cursor),
+            _precheck=lambda: places.validate_search_request(
+                office=office, state=state, limit=limit, cursor=cursor
+            ),
             _repair_call=(
                 "cwms_search_places",
                 {
@@ -517,22 +523,24 @@ def register_value_tools(mcp: FastMCP) -> None:
             bool,
             "Classify vs Location Levels (~1.5 s on SWT/FOSS; big offices often "
             "hit the 8 s cap: value kept, level_lookup_status 'timed_out'). "
-            "level_lookup_status is skipped|computed|partial|unresolved|timed_out|no_levels|"
-            "lookup_failed; 'partial' = some levels unresolved (status_class "
-            "'unknown', see thresholds_unresolved); 'lookup_failed' includes a levels "
-            "listing that could not be read completely (all pages).",
+            "'partial' = some levels unresolved (status_class 'unknown', see "
+            "thresholds_unresolved); 'lookup_failed' includes an incomplete listing.",
         ] = False,
+        ts_id: Annotated[str | None, _TS_ID_HINT] = None,
         detail: Detail = Detail.SUMMARY,
     ) -> ValueWithContextResponse | ErrorRef:
         """Latest value for a parameter at a place.
 
         Value-only and fast by default; `with_status=true` adds a
         threshold lookup (value kept on timeout) and carries `status_class`/
-        `thresholds_active`. Auto-selects the timeseries by publisher rank; observed,
-        computed or forecast origin is not verified (check `ts_id`, `publisher`).
+        `thresholds_active`. Auto-selects the timeseries by publisher rank unless
+        `ts_id` names it; observed, computed or forecast origin is not verified
+        (check `ts_id`, `publisher`).
         """
         try:
             window = timeutil.window_from_hours(window_hours)
+            if ts_id is not None:
+                timeseries.check_ts_id(ts_id, location=name, parameter=parameter)
         except CwmsToolsError as err:
             return error_ref(err)
         raw = await _safe(
@@ -540,6 +548,7 @@ def register_value_tools(mcp: FastMCP) -> None:
             office,
             name,
             parameter,
+            ts_id=ts_id,
             window=window,
             unit=unit,
             classify_against_levels=with_status,
@@ -549,6 +558,7 @@ def register_value_tools(mcp: FastMCP) -> None:
                     "office": office,
                     "name": name,
                     "parameter": parameter,
+                    **({"ts_id": ts_id} if ts_id is not None else {}),
                     "window_hours": window_hours,
                     "unit": unit,
                     "with_status": with_status,
@@ -584,27 +594,24 @@ def register_value_tools(mcp: FastMCP) -> None:
         ],
         end_iso: Annotated[
             str,
-            "Window end: "
-            "RFC 3339 date-time with timezone (Z or ±HH:MM), e.g. 2026-05-18T00:00:00Z. "
-            "Other unambiguous ISO 8601 spellings with an offset are accepted too; "
-            "a date alone, or a time without an offset, is rejected.",
+            "Window end: same format as `begin_iso`, e.g. 2026-05-18T00:00:00Z.",
         ],
         unit: Annotated[Literal["EN", "SI"], _UNIT_HINT] = "EN",
         rollup: Annotated[
             Rollup,
             "Downsample. 'raw' (default) returns points, at most 5,000 per response; for "
             "windows longer than about two days use 'hourly' or 'daily': per-bucket "
-            "min/max/mean/count in `buckets`, at most 5,000 buckets. `summary` is always "
-            "present (null only when the window has no numeric values).",
+            "min/max/mean/count in `buckets`, at most 5,000 buckets.",
         ] = Rollup.RAW,
+        ts_id: Annotated[str | None, _TS_ID_HINT] = None,
         detail: Detail = Detail.SUMMARY,
     ) -> HistoryResponse | ErrorRef:
         """Read a series across a bounded time window.
 
         For a value series over time; for latest value + status, use
         `cwms_get_value` instead (cheaper). Auto-selects the timeseries by
-        publisher rank; observed, computed or forecast origin is not verified
-        (check `ts_id`, `publisher`).
+        publisher rank unless `ts_id` names it; observed, computed or forecast
+        origin is not verified (check `ts_id`, `publisher`).
 
         Read `summary` for "how has X changed". For windows longer than about
         two days use `rollup='hourly'` or `'daily'`: `'raw'` returns at most
@@ -614,14 +621,16 @@ def register_value_tools(mcp: FastMCP) -> None:
         PST days). A window over 400,000 points, or needing over 5,000
         buckets, is a `usage_error`: split it (or go hourly to daily).
         `truncated` means only the raw cap trimmed `values`: `summary` still
-        covers the full window. Continue via
-        `next_begin`, or use a rollup.
+        covers the full window. Continue via `next_begin` with the returned
+        `ts_id`, or use a rollup.
         """
         try:
             begin = values.parse_rfc3339(begin_iso, field="begin_iso")
             end = values.parse_rfc3339(end_iso, field="end_iso")
             values.require_window(begin, end, begin_field="begin_iso", end_field="end_iso")
             values.require_rollup_offset(begin, rollup.value, begin_field="begin_iso")
+            if ts_id is not None:
+                timeseries.check_ts_id(ts_id, location=name, parameter=parameter)
         except CwmsToolsError as err:
             return error_ref(err)
         raw = await _safe(
@@ -631,6 +640,7 @@ def register_value_tools(mcp: FastMCP) -> None:
             parameter,
             begin=begin,
             end=end,
+            ts_id=ts_id,
             unit=unit,
             rollup=rollup.value,
             _repair_call=(
@@ -639,6 +649,7 @@ def register_value_tools(mcp: FastMCP) -> None:
                     "office": office,
                     "name": name,
                     "parameter": parameter,
+                    **({"ts_id": ts_id} if ts_id is not None else {}),
                     "begin_iso": begin_iso,
                     "end_iso": end_iso,
                     "unit": unit,
@@ -735,7 +746,7 @@ def register_publisher_tools(mcp: FastMCP) -> None:
     )
     @iserror_aware
     async def cwms_publishers_for_parameter(
-        parameter: Annotated[str, "Parameter code (e.g. Elev, Flow-In, Flow-Out, Stage)."],
+        parameter: Annotated[str, "Case-sensitive parameter code (Elev, not elev; Flow-In)."],
         offices: Annotated[
             list[str] | None,
             "Office codes to index. Omit to answer from already-cached offices only "
@@ -783,7 +794,7 @@ async def _safe(
     *args,
     _repair_call: tuple[str, dict[str, Any]] | None = None,
     _field_names: dict[str, str] | None = None,
-    _precheck: Callable[[], None] | None = None,
+    _precheck: Callable[[], object] | None = None,
     **kwargs,
 ) -> dict[str, Any] | ErrorRef:
     """Run a sync core function on the bounded executor; surface known errors structured.

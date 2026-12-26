@@ -147,13 +147,32 @@ class RepairIntent:
     alternative: str | None = None
 
 
+def without_stale_ts_id(
+    args: dict[str, Any], overrides: dict[str, Any]
+) -> tuple[dict[str, Any], str | None]:
+    """`(args, message)`: drop an exact `ts_id` that the overrides contradict (#295).
+
+    A `ts_id` spells out its location and parameter, so a retry under another `name` or
+    `parameter` could only fail with it. The message says so, because the retry then
+    selects a series automatically. An office change keeps it: the id stays checkable.
+    """
+    if "ts_id" not in args or not overrides.keys() & {"name", "parameter"}:
+        return args, None
+    return (
+        {k: v for k, v in args.items() if k != "ts_id"},
+        "`ts_id` is left out because it names a different series; the retry selects one.",
+    )
+
+
 def resolve_repair_intent(intent: RepairIntent, *, tool: str, args: dict[str, Any]) -> RepairHint:
     """Public same-tool retry hint: the caller's wire args with the intent's overrides applied."""
+    kept, message = without_stale_ts_id(args, intent.overrides)
     return RepairHint(
         next_step=intent.next_step,
         tool=tool,
-        arguments={**args, **intent.overrides},
+        arguments={**kept, **intent.overrides},
         alternative=intent.alternative,
+        message=message,
     )
 
 

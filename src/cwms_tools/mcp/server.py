@@ -77,8 +77,8 @@ RULES
 catalog `name` (FTPK, not 'Fort Peck'; FOSS, not 'Foss Lake').
 - `parameter` codes are case-sensitive (Elev, Flow-In).
 - Check the returned `ts_id` and `publisher` before calling a value observed. The series is \
-chosen by parameter and publisher rank; whether it is observed, computed or forecast is \
-not verified.
+chosen by parameter and publisher rank unless you pass an exact `ts_id`; whether it is \
+observed, computed or forecast is not verified.
 - Offer to report a defect in cwms-tools itself; never file unasked, the tracker is public.
 
 ROUTING

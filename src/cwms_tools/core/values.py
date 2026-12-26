@@ -66,6 +66,7 @@ def get_value(
     location: str,
     parameter: str,
     *,
+    ts_id: str | None = None,
     window: timedelta = timedelta(hours=24),
     unit: str = "EN",
     classify_against_levels: bool = False,
@@ -73,6 +74,11 @@ def get_value(
     sibling_repair: bool = True,
 ) -> dict[str, Any]:
     """Latest value for one (office, location, parameter).
+
+    `ts_id` names the exact series to read; it must match `location` and `parameter`
+    and be published there, else this raises rather than read another series (#295).
+    Omitted, the series is chosen by publisher rank, and `ts_id_alternatives_count`
+    says how many others were passed over.
 
     Threshold classification against CWMS Location Levels is OFF by default.
     The `/levels` endpoint is slow on big offices (the 8 s budget was
@@ -114,7 +120,8 @@ def get_value(
     Thresholds are the level revisions in force at the observation
     timestamp and are evaluated there (seasonal levels at that instant);
     `status_class` semantics follow `StatusClass`. With no usable levels
-    the class is `unknown`.
+    the class is `unknown`. When it is `unknown` although the lookup was `computed`,
+    `status_unknown` gives the reason and the levels responsible (#301).
 
     `status_budget_seconds` (default 8 s) caps how long the threshold
     lookup may run when classification is requested.
@@ -123,9 +130,11 @@ def get_value(
     `ghost_location` error (the code is unchanged); only the profile uses it.
     """
     timeutil.require_window_span(window)
+    if ts_id is not None:
+        timeseries.check_ts_id(ts_id, location=location, parameter=parameter)
     office = offices.require_known_office(office)
-    tsid = timeseries.require_canonical_ts_id(
-        office, location, parameter, sibling_repair=sibling_repair
+    tsid, alternatives = timeseries.select_series(
+        office, location, parameter, ts_id=ts_id, sibling_repair=sibling_repair
     )
     parts = publishers.parse_ts_id(tsid)
     series = timeseries.fetch_latest(tsid, office=office, window=window, unit=unit)
@@ -160,8 +169,14 @@ def get_value(
             at=observed_at,
         )
 
+    status_unknown = (
+        levels.explain_unknown(thresholds_active)
+        if level_lookup_status == "computed" and status_class == "unknown"
+        else None
+    )
     return {
         "ts_id": tsid,
+        "ts_id_alternatives_count": alternatives or None,
         "office_id": office,
         "location": location,
         "parameter": parameter,
@@ -170,6 +185,7 @@ def get_value(
         "unit": series.get("unit", unit),
         "timestamp": timestamp,
         "status_class": status_class,
+        "status_unknown": status_unknown,
         "thresholds_active": thresholds_active,
         "level_lookup_status": level_lookup_status,
         "thresholds_unresolved": thresholds_unresolved,
@@ -475,10 +491,13 @@ def get_history(
     *,
     begin: datetime,
     end: datetime,
+    ts_id: str | None = None,
     unit: str = "EN",
     rollup: str = "raw",
 ) -> dict[str, Any]:
     """Windowed history for one (office, location, parameter).
+
+    `ts_id` works as on `get_value`: exactly that series, or an error (#295).
 
     A window with more than `MAX_HISTORY_POINTS` upstream rows, or a rollup with more
     than `MAX_HISTORY_BUCKETS` buckets, is a `usage_error`: a successful `summary` always
@@ -488,7 +507,7 @@ def get_history(
     every point up to `MAX_RAW_HISTORY_POINTS`; `hourly`/`daily` server-side
     downsample to per-bucket min/max/mean/count, so a trend question over a
     long window costs a handful of rows instead of hundreds. A `summary`
-    block (first/last/min/max/mean/delta/count over the window) is always
+    block (first/last with their times, min/max/mean/delta/count) is always
     included so the most common "how has X changed?" question needs no
     client-side reduction.
     """
@@ -499,10 +518,12 @@ def get_history(
             field="rollup",
             reason=f"Use one of: {', '.join(ROLLUP_MODES)}.",
         )
+    if ts_id is not None:
+        timeseries.check_ts_id(ts_id, location=location, parameter=parameter)
     office = offices.require_known_office(office)
     require_window(begin, end)
     bucket_tz = _bucket_timezone(begin) if rollup != "raw" else None
-    tsid = timeseries.require_canonical_ts_id(office, location, parameter)
+    tsid, alternatives = timeseries.select_series(office, location, parameter, ts_id=ts_id)
     parts = publishers.parse_ts_id(tsid)
     asked_begin, asked_end = _whole_seconds(begin, end)
     series = timeseries.fetch_window(
@@ -516,6 +537,7 @@ def get_history(
     values = _points_in_window(series["values"], begin=begin, end=end)
     response: dict[str, Any] = {
         "ts_id": tsid,
+        "ts_id_alternatives_count": alternatives or None,
         "office_id": office,
         "location": location,
         "parameter": parameter,
@@ -707,7 +729,8 @@ def _raw_cap_truncation_hint(returned: int) -> str:
     """Build the `truncation_hint` for a raw-mode response the local cap trimmed."""
     return (
         f"returned the first {returned:,} raw points (cap {MAX_RAW_HISTORY_POINTS:,}); retry "
-        "with `next_begin` as the new begin (MCP begin_iso, CLI --begin) to continue, or set "
+        "with `next_begin` as the new begin (MCP begin_iso, CLI --begin), this response's "
+        "`ts_id`, and everything else unchanged to continue the same series, or set "
         "rollup='hourly'/'daily' for per-bucket aggregates of the full requested window "
         f"(at most {MAX_HISTORY_BUCKETS:,} buckets)."
     )
@@ -716,6 +739,8 @@ def _raw_cap_truncation_hint(returned: int) -> str:
 def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     """First/last/min/max/mean/delta/count over the non-null observations.
 
+    `first_timestamp`/`last_timestamp` are the times of `first`/`last`, the span `delta`
+    covers; in a sparse window that is shorter than the one requested (#298).
     `first`/`last` are by timestamp (earliest/latest), derived independently of
     the input ordering, by parsed instant (not string comparison, which
     misorders mixed-precision `...:00Z` vs `...:00.5Z`). Only observations with
@@ -732,7 +757,9 @@ def _summarize(values: list[dict[str, Any]]) -> dict[str, Any] | None:
     return {
         "count": len(nums),
         "first": nums[0],
+        "first_timestamp": ordered[0]["timestamp"],
         "last": nums[-1],
+        "last_timestamp": ordered[-1]["timestamp"],
         "min": min(nums),
         "max": max(nums),
         "mean": sum(nums) / len(nums),

@@ -375,10 +375,11 @@ def classify(
     `status_class` is the most severe zone among crossed (at/above) recognized
     levels -- flood > action > watch > nominal -- so a crossed floor or an
     unrecognized level can never mask a crossed flood stage. `unknown` when
-    there is no observation, no thresholds, only unrecognized levels were
+    there is no observation, no thresholds, no level above a floor (watch, action or
+    flood zone) was evaluated (#294), only unrecognized levels were
     crossed, or the worst recognized crossing is a floor and a crossed
     unrecognized level lies above it (a floor cannot vouch for what is above
-    it); `nominal` when thresholds exist and none is crossed. Annotated
+    it); otherwise `nominal`. `explain_unknown` says which. Annotated
     thresholds are sorted by value descending, then name, for determinism.
 
     Bare numbers are compared: the caller must already have checked that every threshold
@@ -402,20 +403,48 @@ def classify(
             }
         )
     annotated.sort(key=lambda t: (-t["value"], str(t.get("specified_level_id", ""))))
+    return _decide(annotated)[0], annotated
+
+
+#: Why a fully computed lookup still gives `unknown` (#301).
+UNKNOWN_UNRECOGNIZED_CROSSED = "unrecognized_level_crossed"
+UNKNOWN_NO_FLOOD_SIDE_LEVEL = "no_flood_side_level"
+
+
+def _decide(annotated: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    """`(status_class, why_unknown)` for thresholds annotated by `classify`.
+
+    A crossed unrecognized level is reported before a missing flood-side level when
+    both apply: it names something the caller can look at.
+    """
     if not annotated:
-        return "unknown", annotated
+        return "unknown", None
     crossed = [t for t in annotated if t["relation"] in {"above", "at"}]
-    if not crossed:
-        return "nominal", annotated
     recognized = [t for t in crossed if t["zone"] is not None]
-    if not recognized:
-        return "unknown", annotated
-    worst = max((t["zone"] for t in recognized), key=lambda z: _SEVERITY[z])
-    if worst == "nominal":
-        top_recognized = max(t["value"] for t in recognized)
-        if any(t["zone"] is None and t["value"] > top_recognized for t in crossed):
-            return "unknown", annotated
-    return worst, annotated
+    worst = max((t["zone"] for t in recognized), key=lambda z: _SEVERITY[z], default="nominal")
+    if worst != "nominal":
+        return worst, None
+    # Only floors (or nothing recognized) crossed: a floor vouches for what is at or
+    # below it, never for an unrecognized level above it.
+    top_floor = max((t["value"] for t in recognized), default=float("-inf"))
+    blockers = [
+        str(t.get("specified_level_id", ""))
+        for t in crossed
+        if t["zone"] is None and t["value"] > top_floor
+    ]
+    if blockers:
+        return "unknown", {
+            "reason": UNKNOWN_UNRECOGNIZED_CROSSED,
+            "levels": list(dict.fromkeys(blockers)),
+        }
+    if not any(_SEVERITY.get(t["zone"], 0) for t in annotated):
+        return "unknown", {"reason": UNKNOWN_NO_FLOOD_SIDE_LEVEL, "levels": []}
+    return "nominal", None
+
+
+def explain_unknown(annotated: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """`{reason, levels}` when `classify` gave `unknown` for these thresholds, else None."""
+    return _decide(annotated)[1]
 
 
 # --------------------------------------------------------------------------

@@ -88,9 +88,12 @@ class PublisherFacts:
 
 
 def parse_ts_id(ts_id: str) -> TsIdParts | None:
-    """Decompose a 6-segment ts_id. Returns None if the shape is wrong."""
+    """Decompose a 6-segment ts_id. Returns None if the shape is wrong.
+
+    A blank segment is a wrong shape too: such an id cannot be requested by `ts_id`.
+    """
     parts = ts_id.split(".")
-    if len(parts) != 6:
+    if len(parts) != 6 or not all(p.strip() for p in parts):
         return None
     return TsIdParts(
         location=parts[0],

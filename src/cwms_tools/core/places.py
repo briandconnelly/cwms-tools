@@ -29,7 +29,8 @@ DEFAULT_BROWSE_LIMIT: int = 50
 
 #: Most rows one search or browse page returns (#232). Measured 2026-12-24 at 200 rows,
 #: full detail: 160-475 KB in SWT, NWDP, SAM, MVS and LRN. It bounds rows, not bytes:
-#: `co_located` has no cap, and NWDM pages reach 3 MB where rows list 700 siblings.
+#: at full detail `co_located` has no cap, and NWDM pages reach 3 MB where rows list 700
+#: siblings. Summary carries only `co_located_count` (#296).
 MAX_PAGE_LIMIT: int = 200
 
 
@@ -108,6 +109,23 @@ def validate_limit(limit: int, cursor: str | None = None) -> None:
     )
 
 
+def validate_search_request(
+    *,
+    office: str | list[str] | None,
+    state: str | None,
+    limit: int,
+    cursor: str | None = None,
+) -> str | None:
+    """Local checks for a search, shared with the MCP pre-queue check; returns the state code.
+
+    Scope before `limit`: the bad-limit retry repeats the caller's scope arguments, so
+    it must not be offered for a scope that can never run (#305).
+    """
+    state_code = _normalize_state_arg(state, office=office)
+    validate_limit(limit, cursor)
+    return state_code
+
+
 def search_places(
     query: str,
     *,
@@ -121,7 +139,9 @@ def search_places(
     """`cwms_search_places` — name resolution with enrichment.
 
     Returns the SearchPlacesResult shape: ghost-filtered + co-located, ranked
-    so data-bearing records come first. Each barren result carries a
+    so usable records (data here or at a `data_at` sibling) come first, and among
+    them an exact catalog id, then an exact public name (any case), ahead of partial
+    matches (`_match_rank`, #297). Each barren result carries a
     `data_at` repair hint listing co-located siblings that DO publish data
     (the depth-tagged child case from Lake Washington / UBLW_S1 — the parent
     is empty but `UBLW_S1-D21,0ft` holds the actual sensors).
@@ -154,7 +174,10 @@ def search_places(
     omitted) by the curated offices not yet searched. Once this call has a
     usable match (`_has_actionable_match`), a budget skip instead carries the
     optional `next_step` `match_found_offices_skipped` (#191): same `arguments`, but the
-    agent may stop if a result answers the query. Keep following any other
+    agent may stop if a result answers the query. The same optional hint follows a usable
+    match when only cached offices were searched, naming the other curated offices;
+    `offices_not_searched_count` counts them, and `partial` stays unset because the
+    offices that were searched are complete (#297). Keep following any other
     `repair_hint`; the chain ends when a response carries no `repair_hint`.
     Budget hints carry no `cursor` or `limit` (a cursor locks the office set
     it was minted for) and are not attached on a cursor continuation. An
@@ -211,9 +234,7 @@ def search_places(
     catalog that shifted) raises an `invalid_cursor` error — restart
     without `cursor`.
     """
-    validate_limit(limit, cursor)
-
-    state_code = _normalize_state_arg(state, office=office)
+    state_code = validate_search_request(office=office, state=state, limit=limit, cursor=cursor)
     # `state` joins the hash only when set, so a state-free search keeps its
     # hash; a continuation still needs a matching `order` (`ensure_order`).
     req = pagination.request_hash(
@@ -261,7 +282,7 @@ def search_places(
         f"{office_id}: sibling_lookup_failed ({cause})"
         for office_id, cause in sibling_failures.items()
     )
-    enriched.sort(key=lambda r: (-r["parameter_count"], r["office_id"], r["name"]))
+    enriched.sort(key=lambda r: _match_rank(r, query))
     total_count = len(enriched)
     # Ordered identities: enrichment that recovers between pages can reorder
     # rows without changing the total, which would skip or repeat rows (#190).
@@ -333,14 +354,25 @@ def search_places(
         if suggestions:
             response["parameter_suggestions"] = suggestions
     actionable = _has_actionable_match(enriched)
+    # A cold discovery scope came from the curated list, not the cache, so
+    # it continues like the explicit list the old empty-scope hint named.
+    implicit_scope = (
+        office is None and state_code is None and decoded is None and not cold_discovery
+    )
+    uncached = (
+        [o for o in offices.discovery_office_candidates() if o not in offices_searched]
+        if implicit_scope and offices_searched
+        else []
+    )
+    # Coverage the response would otherwise hide: only cached offices were read (#297).
+    not_searched = len(set(uncached) - set(offices_skipped))
+    if not_searched:
+        response["offices_not_searched_count"] = not_searched
     extra_reasons, repair_hint = _continuation(
         query,
         parameter,
-        # A cold discovery scope came from the curated list, not the cache, so
-        # it continues like the explicit list the old empty-scope hint named.
-        implicit_scope=(
-            office is None and state_code is None and decoded is None and not cold_discovery
-        ),
+        implicit_scope=implicit_scope,
+        uncached=uncached,
         offices_searched=offices_searched,
         offices_skipped=offices_skipped,
         temporary_errored=temporary_errored,
@@ -408,14 +440,31 @@ def _enrichment_reasons(rows: list[dict[str, Any]]) -> list[str]:
     return out
 
 
+def _is_usable(row: dict[str, Any]) -> bool:
+    """The row publishes data itself, or its `data_at` names a sibling that does."""
+    return row.get("parameter_count", 0) > 0 or bool(row.get("data_at"))
+
+
+def _match_rank(row: dict[str, Any], query: str) -> tuple[bool, int, bool, int, str, str]:
+    """Sort key: ghosts last, then exact catalog id, exact public name, partial match (#297).
+
+    An exact match on a ghost never outranks data. A row whose data could not be checked
+    is not a known ghost: it follows the usable rows of its own tier. Ties keep the
+    older order: most parameters, then office and name.
+    """
+    unusable = not _is_usable(row)
+    ghost = unusable and not row.get("enrichment_incomplete")
+    tier = catalog.match_tier(row["name"], row.get("public_name"), query)
+    return (ghost, tier, unusable, -row["parameter_count"], row["office_id"], row["name"])
+
+
 def _has_actionable_match(rows: list[dict[str, Any]]) -> bool:
-    """True when any match (every page, after the parameter filter) is usable:
-    it publishes data itself, or its `data_at` names a sibling that does.
+    """True when any match (every page, after the parameter filter) is `_is_usable`.
 
     One predicate drives both the implicit-scope widening and `scope_note`
     (#187): a warm office matching only barren records must not end the
     search before the office that holds the data is reached."""
-    return any(r.get("parameter_count", 0) > 0 or r.get("data_at") for r in rows)
+    return any(_is_usable(r) for r in rows)
 
 
 #: Informational, not a continuation: attached when a fresh search found no
@@ -444,6 +493,7 @@ def _continuation(
     parameter: str | None,
     *,
     implicit_scope: bool,
+    uncached: list[str],
     offices_searched: list[str],
     offices_skipped: list[str],
     temporary_errored: list[str],
@@ -458,9 +508,10 @@ def _continuation(
     implicit search whose matches are all barren still widens (#187). Hints
     apply to that case, and — for the budget hint — to any fresh search; an
     explicit empty list is a deliberate "search nothing" and is never widened.
+    `uncached` is the curated offices an implicit scope left out.
     Precedence: empty scope (#24) > budget continuation (#161) >
-    partly-warm cache. A budget skip after a usable match gets the optional
-    `match_found_offices_skipped` hint instead (#191). The budget hint restarts
+    partly-warm cache. After a usable match, either gap gets the optional
+    `match_found_offices_skipped` hint instead (#191, #297). The budget hint restarts
     a fresh search (no cursor: a cursor locks the office set it was minted for)
     over the skipped offices; on an implicit scope the curated offices never
     searched ride along after them.
@@ -468,26 +519,23 @@ def _continuation(
     carrying them would let two persistently failing offices chain forever.
     """
     reasons: list[str] = []
-    uncached = (
-        [o for o in offices.discovery_office_candidates() if o not in offices_searched]
-        if implicit_scope and offices_searched and not actionable
-        else []
-    )
     if temporary_errored:
         reasons.append(
             f"temporary_errors_not_retried: {', '.join(temporary_errored)} failed with a "
             "temporary upstream error and were not searched; retry them with `office`"
         )
-    if uncached:
+    if uncached and not actionable:
         reasons.append(
             f"cached_scope_incomplete: {len(uncached)} curated office(s) not cached and "
             "therefore not searched; follow `repair_hint`"
         )
     if implicit_scope and not offices_searched:
         return reasons, _empty_scope_repair_hint(query, parameter)
+    if actionable:
+        if offices_skipped or uncached:
+            return reasons, _match_found_repair_hint(query, parameter, offices_skipped, uncached)
+        return reasons, None
     if offices_skipped:  # always empty on the cursor path, which rejects skips outright
-        if actionable:
-            return reasons, _match_found_repair_hint(query, parameter, offices_skipped)
         return reasons, _skipped_scope_repair_hint(query, parameter, offices_skipped, uncached)
     if uncached:
         return reasons, _cached_scope_repair_hint(query, parameter, uncached)
@@ -521,25 +569,34 @@ def _skipped_scope_repair_hint(
 
 
 def _match_found_repair_hint(
-    query: str, parameter: str | None, skipped: list[str]
+    query: str, parameter: str | None, skipped: list[str], uncached: list[str]
 ) -> dict[str, Any]:
-    """Build the optional `repair_hint` for a budget skip after a usable match (#191).
+    """Build the optional `repair_hint` for offices left out after a usable match (#191).
 
-    `uncached` is always empty once a match is usable, so `arguments.office` is just
-    the skipped offices. Same `arguments` shape as the budget hint; the distinct
+    `arguments.office` is the budget-skipped offices, then the curated offices an
+    implicit scope left out because they were not cached (#297). Same `arguments` shape
+    as the budget hint; the distinct
     `next_step` lets an agent stop without parsing `message`. Continuing stays
     possible because a same-named place can sit in a later office (#191's
     Folsom run found a second one two hops on).
     """
-    args: dict[str, Any] = {"query": query, "office": list(skipped)}
+    offices_next = list(dict.fromkeys([*skipped, *uncached]))
+    args: dict[str, Any] = {"query": query, "office": offices_next}
     if parameter is not None:
         args["parameter"] = parameter
+    why = (
+        "because of the per-call fan-out budget"
+        if len(skipped) == len(offices_next)
+        else "because `office` was omitted and their catalogs are not cached"
+        if not skipped
+        else "because of the per-call fan-out budget or because their catalogs are not cached"
+    )
     return {
         "next_step": "match_found_offices_skipped",
         "message": (
             "A match with data was found in the searched offices (see `results`, and "
-            f"`next_cursor` when `has_more`). {len(skipped)} office(s) were not searched "
-            "because of the per-call fan-out budget. Following this hint is optional: "
+            f"`next_cursor` when `has_more`). {len(offices_next)} office(s) were not searched "
+            f"{why}. Following this hint is optional: "
             "stop if a result answers the query; call it with `arguments` to look for "
             "same-named places in the other offices."
         ),

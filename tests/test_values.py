@@ -443,8 +443,8 @@ def test_get_history_raw_cap_sorts_out_of_order_points_before_capping(
     positional slice could otherwise skip a point permanently (#66)."""
     monkeypatch.setattr(
         values.timeseries,
-        "require_canonical_ts_id",
-        lambda *a, **k: "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev",
+        "select_series",
+        lambda *a, **k: values.timeseries.SelectedSeries("FOSS.Elev.Inst.15Minutes.0.Ccp-Rev"),
     )
     cap = values.MAX_RAW_HISTORY_POINTS
     total = cap + 500
@@ -489,8 +489,8 @@ def test_get_history_raw_over_cap_with_unparseable_timestamps_is_an_error(
     instead of being returned as truncated with nowhere to go (#66, #279)."""
     monkeypatch.setattr(
         values.timeseries,
-        "require_canonical_ts_id",
-        lambda *a, **k: "FOSS.Elev.Inst.15Minutes.0.Ccp-Rev",
+        "select_series",
+        lambda *a, **k: values.timeseries.SelectedSeries("FOSS.Elev.Inst.15Minutes.0.Ccp-Rev"),
     )
     cap = values.MAX_RAW_HISTORY_POINTS
     total = cap + 500
@@ -813,8 +813,8 @@ def _stub_long_read(monkeypatch, *, end: datetime) -> None:
     monkeypatch.setattr(values.timeseries.cwms_api, "get", lambda *a, **kw: body)
     monkeypatch.setattr(
         values.timeseries,
-        "require_canonical_ts_id",
-        lambda *a, **k: "FOSS.Elev.Inst.1Minute.0.Ccp-Rev",
+        "select_series",
+        lambda *a, **k: values.timeseries.SelectedSeries("FOSS.Elev.Inst.1Minute.0.Ccp-Rev"),
     )
 
 
@@ -1160,7 +1160,7 @@ def test_ghost_paths_fetch_each_endpoint_once_without_cache(
             mocked, locations=GWLW_LOCATIONS, ts_for_location={"entries": []}, ts_full=GWLW_TS
         )
         with pytest.raises(CwmsToolsError) as ex:
-            timeseries.require_canonical_ts_id("NWDP", name, "Temp-Water", use_cache=False)
+            timeseries.select_series("NWDP", name, "Temp-Water", use_cache=False)
         hits = [_endpoint(str(c.request.url)) for c in mocked.calls]
     assert ex.value.envelope.code is code
     assert hits == expected

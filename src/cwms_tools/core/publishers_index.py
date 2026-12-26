@@ -10,7 +10,7 @@ which were skipped.
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from typing import Any, cast
 
 from cwms_tools.core import catalog, concurrency, publishers
@@ -57,6 +57,9 @@ def publishers_for_parameter(
     additional offices are listed under `offices_skipped_for_budget` with a
     repair hint that points back at this tool with that list as the next
     `offices` argument.
+
+    When no indexed office publishes `parameter`, `parameter_suggestions` lists similar
+    codes those offices do publish: alternatives, not corrections (#299).
     """
     requested = list(offices) if offices is not None else sorted(_cached_offices())
     requested, error_skipped = _validate_offices(requested, explicit=offices is not None)
@@ -65,6 +68,9 @@ def publishers_for_parameter(
     skipped: list[str] = []
     by_publisher: dict[str, list[str]] = defaultdict(list)
     freshness: dict[str, str | None] = {}
+    # Per office, so one office's publishers are never attributed to another (#304).
+    observed_by_office: dict[str, set[str]] = {}
+    published_codes: set[str] = set()
 
     budget_remaining = _budget()
     for office in requested:
@@ -86,10 +92,15 @@ def publishers_for_parameter(
                 error_skipped.append(office)
                 continue
             indexed.append(office)
+            observed = observed_by_office[office] = set()
             for tsid in tsids:
                 parts = publishers.parse_ts_id(tsid)
-                if parts is None or parts.parameter != parameter:
+                if parts is None:
                     continue
+                published_codes.add(parts.parameter)
+                if parts.parameter != parameter:
+                    continue
+                observed.add(parts.version)
                 by_publisher[parts.version].append(office + "/" + parts.location)
                 # Freshness left null in the index summary; per-location freshness
                 # is available via `cwms_describe_place`.
@@ -117,8 +128,14 @@ def publishers_for_parameter(
         parameter, explicit=offices is not None, skipped=skipped, curated_uncached=curated_uncached
     )
 
+    suggestions = (
+        []
+        if publisher_rows
+        else publishers.similar_parameters(parameter, published_codes, expand_base=True)
+    )
     return {
         "parameter": parameter,
+        **({"parameter_suggestions": suggestions} if suggestions else {}),
         "publishers": publisher_rows,
         "publisher_count": len(publisher_rows),
         "ts_count": sum(len(locs) for locs in by_publisher.values()),
@@ -131,7 +148,7 @@ def publishers_for_parameter(
         },
         "repair": repair,
         "_observed_publishers_by_office": {
-            office: sorted(Counter(by_publisher)) for office in indexed
+            office: sorted(seen) for office, seen in observed_by_office.items()
         },
     }
 

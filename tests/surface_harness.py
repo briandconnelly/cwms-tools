@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import unquote
 
 import responses
 from typer.testing import CliRunner
@@ -98,3 +100,42 @@ def read_history(detail: str, begin: str, end: str, rollup: str = "raw") -> dict
     return _agree(
         cli([*argv, "--rollup", rollup, "--detail", detail]), mcp("cwms_get_history", args)
     )
+
+
+def level_id(name: str) -> str:
+    return f"FOSS.Elev.Inst.0.{name}"
+
+
+def read_with_levels(
+    detail: str, levels: dict[str, dict[str, Any]], *, observation: float = 20.0, units: Any = "ft"
+) -> dict[str, Any]:
+    """`levels` maps a specified level name to `{value, unit, seasonal}`."""
+    now = datetime.now(tz=UTC)
+    listing = [
+        {
+            "location-level-id": level_id(name),
+            "specified-level-id": name,
+            "level-date": "2000-01-01T00:00:00Z",
+        }
+        for name in levels
+    ]
+
+    def level(request):
+        url = unquote(request.url)
+        spec = next(v for k, v in levels.items() if level_id(k) in url)
+        unit, value = spec.get("unit"), spec["value"]
+        if not spec.get("seasonal"):
+            body: dict[str, Any] = {"constant-value": value, "level-units-id": unit}
+        elif "/timeseries" in url:
+            body = {"units": unit, "values": [[int(now.timestamp() * 1000), value, 0]]}
+        else:  # the configuration names a unit even when the value read does not
+            body = {"seasonal-values": [{"value": 1}], "level-units-id": "ft"}
+        return 200, {"Content-Type": "application/json"}, json.dumps(body)
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mocked:
+        stub_catalog(mocked)
+        at = int((now - timedelta(minutes=5)).timestamp() * 1000)
+        stub_series(mocked, series_body([[at, observation, 0]], units=units))
+        mocked.add(responses.GET, f"{API_ROOT}levels", json={"levels": listing})
+        mocked.add_callback(responses.GET, re.compile(rf"{API_ROOT}levels/.*"), callback=level)
+        return read_value(detail, with_status=True)

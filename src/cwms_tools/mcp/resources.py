@@ -268,7 +268,9 @@ def capability_contract_payload() -> dict[str, Any]:
         },
         "data_provenance": (
             "cwms_get_value, cwms_get_history and cwms_get_profile read an ordinary "
-            "timeseries chosen by parameter and publisher rank. CWMS can store "
+            "timeseries chosen by parameter and publisher rank. On cwms_get_value and "
+            "cwms_get_history, `ts_id_alternatives_count` counts the other series that "
+            "matched, and passing `ts_id` reads exactly that one or fails. CWMS can store "
             "computed or forecast values in such a series, and its provenance is not "
             "verified here: check the returned ts_id (its type and version segments) "
             "and publisher before calling a value observed. On cwms_get_profile, "
@@ -354,7 +356,7 @@ def capability_contract_payload() -> dict[str, Any]:
                 "source. Success responses that suggest a next call use the same repair "
                 "shape: `repair_hint` on cwms_search_places (`message` always set) and "
                 "`repair` on cwms_publishers_for_parameter; call `tool` with `arguments` "
-                "either way. One exception: cwms_search_places' `parameter_suggestions` "
+                "either way. One exception: `parameter_suggestions` on both tools "
                 "is a bare list of similar published codes (advisory alternatives, not "
                 "corrections); to use one, re-call with it as `parameter`."
             ),
@@ -383,7 +385,12 @@ def capability_contract_payload() -> dict[str, Any]:
                 "evaluated), or nothing resolved and at least one read failed (even beside "
                 "non-numeric levels); `level_lookup_temporary` (and `temporary` on each "
                 "`fetch_failed` entry) says whether a retry may help (true) or the "
-                "failure is permanent, e.g. a 404 (false)."
+                "failure is permanent, e.g. a 404 (false). "
+                "With `computed`, `status_class` can still be `unknown`; `status_unknown` "
+                "then gives `reason`: `unrecognized_level_crossed` (the value is at or above "
+                "the named `levels`, whose names carry no known meaning) or "
+                "`no_flood_side_level` (no watch, action or flood level was evaluated, so "
+                "nothing supports `nominal`)."
             ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "
@@ -416,7 +423,9 @@ def capability_contract_payload() -> dict[str, Any]:
             "nulls, and every error carries `retry_after_ms`, null when no delay is known "
             "or `temporary` is false. A null `value` means no value, unless the same reading has "
             "`malformed: true` (history: the upstream value was not a finite number) or "
-            "`error` (profile: that sensor could not be read)."
+            "`error` (profile: that sensor could not be read). Measurements are rounded "
+            "to six significant figures, inside upstream records too; coordinates and costs "
+            "are not."
         ),
         "deprecations": [],
         "deprecation_policy": (

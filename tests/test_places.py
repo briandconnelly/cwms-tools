@@ -1683,15 +1683,24 @@ def test_search_places_partly_warm_cache_without_match_carries_a_continuation(
     }
 
 
-def test_search_places_partly_warm_cache_with_a_match_has_no_hint(configured, mocked) -> None:
+def test_search_places_partly_warm_cache_with_a_match_names_the_rest_optionally(
+    configured, mocked
+) -> None:
+    """#297: a hit in the cached slice says what was not searched, without reading it."""
     mocked.add(responses.GET, f"{API_ROOT}catalog/LOCATIONS", json=LOCATIONS_PAYLOAD, status=200)
     mocked.add(responses.GET, f"{API_ROOT}catalog/TIMESERIES", json=TIMESERIES_PAYLOAD, status=200)
     places.search_places("zzz-warmup", office="SWT")  # warms SWT with matching rows
     payload = places.search_places("FOSS")
+    assert all("office=SWT" in str(c.request.url) for c in mocked.calls)
     assert payload["offices_searched"] == ["SWT"]
     assert payload["results"]
-    assert "repair_hint" not in payload
-    assert "partial" not in payload
+    rest = [o for o in offices.discovery_office_candidates() if o != "SWT"]
+    assert payload["offices_not_searched_count"] == len(rest)
+    hint = payload["repair_hint"]
+    assert hint["next_step"] == "match_found_offices_skipped"
+    assert hint["arguments"] == {"query": "FOSS", "office": rest}
+    assert "is optional" in hint["message"] and "not cached" in hint["message"]
+    assert "partial" not in payload  # the office that was searched is complete
 
 
 def _flaky_locations(mocked, *, failing_office: str | set[str], fail_first_only: bool):
@@ -2242,11 +2251,11 @@ def test_search_places_data_at_only_match_counts_as_actionable(
         places, "_gather_enriched", lambda *a, **k: ([dict(r) for r in rows], [], [])
     )
     monkeypatch.setattr(places, "_apply_parameter_filter", lambda rows, *a, **k: (rows, 0))
-    # limit=1: the actionable row is on page 2; the predicate spans every match.
     payload = places.search_places("x", limit=1)
-    assert [r["name"] for r in payload["results"]] == ["AAA"]
+    # The usable row leads (#297), though both have no parameters of their own.
+    assert [r["name"] for r in payload["results"]] == ["BBB"]
     assert payload["has_more"] is True
-    assert "repair_hint" not in payload
+    assert payload["repair_hint"]["next_step"] == "match_found_offices_skipped"
     assert "scope_note" not in payload
 
 
@@ -2498,11 +2507,11 @@ def test_search_places_match_mid_chain_turns_the_hint_optional_then_back(
     assert set(reasons[2:]) == {"offices_skipped_for_budget"}
 
 
-def test_search_places_later_page_match_still_makes_the_budget_hint_optional(
+def test_search_places_data_at_match_makes_the_budget_hint_optional(
     configured, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The predicate spans every match, so a usable row on page 2 counts; the
-    message points at `next_cursor` rather than claiming it is on this page."""
+    """A row usable only through `data_at` counts, and leads its page; the
+    message points at `next_cursor` for the rest."""
     monkeypatch.setattr(places, "_fanout_budget", lambda: 1)
     rows = [
         {
@@ -2527,7 +2536,7 @@ def test_search_places_later_page_match_still_makes_the_budget_hint_optional(
     )
     monkeypatch.setattr(places, "_apply_parameter_filter", lambda rows, *a, **k: (rows, 0))
     payload = places.search_places("x", office=["SWT", "MVS"], limit=1)
-    assert [r["name"] for r in payload["results"]] == ["AAA"] and payload["has_more"]
+    assert [r["name"] for r in payload["results"]] == ["BBB"] and payload["has_more"]
     hint = payload["repair_hint"]
     assert hint["next_step"] == "match_found_offices_skipped"
     assert hint["arguments"] == {"query": "x", "office": ["MVS"]}

@@ -172,7 +172,7 @@ def get_timeseries_catalog(
     `include_extents` controls whether each row carries the `extents`
     array with `latest-time` / `last-update` / `earliest-time`. The
     enriched response shape needs them for freshness; `ts_ids_for_location`
-    (and so `timeseries.require_canonical_ts_id`) doesn't, so the flag stays
+    (and so `timeseries.select_series`) doesn't, so the flag stays
     off by default.
     Requesting extents materially enlarges the response (tens of times
     larger for big offices), so flipping this for queries that don't
@@ -238,6 +238,15 @@ def _row_latest_time(row: dict[str, Any]) -> str | None:
     return None
 
 
+def _location_ts_like(location: str) -> str:
+    return f"^{re.escape(location)}\\."
+
+
+def location_ts_ids_cached(office_id: str, location: str) -> bool:
+    """True iff `ts_ids_for_location(office_id, location)` would answer from the cache."""
+    return ts_catalog_cached(office_id, like=_location_ts_like(location))
+
+
 def ts_ids_for_location(
     office_id: str,
     location: str,
@@ -250,7 +259,7 @@ def ts_ids_for_location(
     full office catalog (tens of thousands of rows for NWDM) every time
     `value get` or `value history` resolves a canonical ts_id.
     """
-    like = f"^{re.escape(location)}\\."
+    like = _location_ts_like(location)
     payload = get_timeseries_catalog(office_id, like=like, use_cache=use_cache)
     out: list[str] = []
     seen: set[str] = set()
@@ -278,7 +287,7 @@ def freshness_for_location(
     when present; falls back to None when CDA does not surface a freshness
     timestamp. Cheap to compute since the catalog payload is already cached.
     """
-    like = f"^{re.escape(location)}\\."
+    like = _location_ts_like(location)
     payload = get_timeseries_catalog(
         office_id, like=like, include_extents=True, use_cache=use_cache
     )
@@ -461,8 +470,14 @@ def enrich_locations(
     # place.
     incomplete: dict[str, tuple[str, CwmsToolsError | None]] = {}
     if like:
+        # Exact matches go in the first batch, so `batch_limit` never leaves the most
+        # likely answer unchecked (#297: FTPK, among 736 NWDM rows matching "FTPK").
+        ranked = sorted(
+            rows,
+            key=lambda r: match_tier(r["name"], _public_name(r), like),
+        )
         ts_payload = _fetch_ts_batches(
-            office_id, [r["name"] for r in rows], incomplete, use_cache=use_cache
+            office_id, [r["name"] for r in ranked], incomplete, use_cache=use_cache
         )
     else:
         ts_payload = get_timeseries_catalog(office_id, use_cache=use_cache)
@@ -478,7 +493,7 @@ def enrich_locations(
         entry: dict[str, Any] = {
             "office_id": office_id,
             "name": name,
-            "public_name": r.get("public-name") or r.get("public_name"),
+            "public_name": _public_name(r),
             "location_kind": r.get("location-kind") or r.get("kind"),
             "latitude": r.get("latitude"),
             "longitude": r.get("longitude"),
@@ -546,6 +561,22 @@ def _ts_entries(payload: Any) -> list[dict[str, Any]] | None:
 
 def _iter_ts_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return _ts_entries(payload) or []
+
+
+def match_tier(name: str, public_name: str | None, query: str) -> int:
+    """How exactly a location matches `query`, any case: 0 its id, 1 its public name, else 2."""
+    wanted = query.strip().casefold()
+    if not wanted:
+        return 2
+    if name.casefold() == wanted:
+        return 0
+    return 1 if (public_name or "").casefold() == wanted else 2
+
+
+def _public_name(row: dict[str, Any]) -> str | None:
+    """The row's public name; anything but text is missing, so it cannot fail the office."""
+    name = row.get("public-name") or row.get("public_name")
+    return name if isinstance(name, str) else None
 
 
 def _matches_like(row: dict[str, Any], needle: str) -> bool:
@@ -783,6 +814,7 @@ __all__ = [
     "location_catalog_cached",
     "location_catalog_row",
     "location_not_found_error",
+    "location_ts_ids_cached",
     "sibling_data_at",
     "siblings_with_data",
     "suggest_location",
