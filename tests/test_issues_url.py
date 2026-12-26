@@ -2,9 +2,13 @@
 
 The tracker URL used to live only in `pyproject.toml`, `manifest.json`, and a
 README paragraph — none of which an agent reads mid-failure. These tests pin
-one in-band copy per surface (MCP instructions, `cwms://capabilities`, the CLI
-`schema` payload) to the `pyproject.toml` `Issues` URL so the copies cannot
-drift, and check the guidance tells an agent what is *not* a cwms-tools defect.
+one in-band copy per surface (`cwms://capabilities`, the CLI `schema` payload) to
+the `pyproject.toml` `Issues` URL so the copies cannot drift, and check the
+guidance tells an agent what is *not* a cwms-tools defect.
+
+#316: the MCP instructions no longer repeat the URL or the guidance, because
+some clients attach the instructions to every tool. They keep the rule (never
+file unasked) and name the two capabilities fields that hold the rest.
 """
 
 from __future__ import annotations
@@ -62,11 +66,11 @@ def test_issue_reporting_is_fingerprinted_contract_prose() -> None:
     assert contract["issue_reporting"] == capabilities_payload()["issue_reporting"]
 
 
-def test_server_instructions_name_the_tracker() -> None:
+def test_server_instructions_point_at_the_tracker_fields() -> None:
     text = server_instructions()
-    assert ISSUES_URL in text
-    assert "issues_url" in text  # points at the capabilities field
-    assert "upstream_error" in text  # names the main non-defect
+    assert "`issues_url`" in text and "`issue_reporting`" in text  # capabilities fields
+    assert "unasked" in text and "public" in text
+    assert ISSUES_URL not in text  # one copy, in capabilities (#316)
 
 
 def test_cli_schema_carries_issues_url() -> None:
@@ -96,6 +100,7 @@ def test_capabilities_resource_read_carries_issues_url() -> None:
     assert "upstream_error" in payload["issue_reporting"]
 
 
-def test_built_server_instructions_carry_issues_url() -> None:
+def test_built_server_instructions_carry_the_reporting_rule() -> None:
     """What an MCP client sees in the `initialize` result's `instructions`."""
-    assert ISSUES_URL in (build_server().instructions or "")
+    text = build_server().instructions or ""
+    assert "unasked" in text and "`issues_url`" in text

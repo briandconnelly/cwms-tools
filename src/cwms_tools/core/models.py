@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 _LAST_DATA_DESC = (
-    "From the CDA catalog; can lag months or be null. Try `cwms_get_value` before "
+    "From the CDA catalog; can lag months or be omitted. Try `cwms_get_value` before "
     "calling a place inactive."
 )
 
@@ -402,7 +402,7 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
         default=None,
         description=(
             "Upstream Project DTO, kebab-case keys. "
-            "Null if not a project or the project lookup "
+            "Omitted if not a project or the project lookup "
             "failed (see partial_reasons). detail=summary keeps only "
             "project-owner and authorizing-law ({}: a project with neither set); detail=full "
             "every field, "
@@ -416,7 +416,8 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
             "Why `partial` is set: not_a_project, project_lookup_4xx (stable, cached), "
             "project_lookup_empty (empty upstream body; not cached, a retry may succeed), "
             "project_lookup_temporary (timed out or rate-limited; not cached; wait, then "
-            "retry), lock_lookup_failed. `project` is null for the project_* reasons."
+            "retry), `data_at_lookup_failed: <error code>`, lock_lookup_failed. `project` is "
+            "omitted for not_a_project and the project_* reasons."
         ),
     )
     parameters: list[str]
@@ -427,10 +428,10 @@ class DescribePlaceResponse(CompactDumpMixin, SuccessResponse):
     data_at: list[str] | None = Field(
         default=None,
         description=(
-            "Only when parameter_count is 0: co-located records (within ~100 m) that "
-            "publish data; describe or read one of these instead. An empty list means "
-            "no co-located record publishes; null when parameter_count > 0 or when the "
-            "sibling lookup failed (see partial_reasons)."
+            "Only when `ts_ids` is empty: co-located records (within ~100 m) that "
+            "publish data; describe or read one of these instead. [] means none "
+            "publishes. Omitted when `ts_ids` is not empty or the lookup failed "
+            "(see partial_reasons)."
         ),
     )
     lock_lookup_status: Literal["ok", "partial", "failed", "not_applicable"] | None = Field(
