@@ -237,17 +237,29 @@ token, or after the result. The CLI reports no progress.
 ### What clients show the model
 
 Every tool publishes an output schema, and output schemas are about three quarters of
-`tools/list`. Whether they use up model context depends on the client. This is what we could
-establish on 2026-12-25:
+`tools/list`. Whether they use up model context depends on the client. On 2026-12-26 we
+pointed each CLI at a local server that recorded its model requests, with this as the only
+configured MCP server:
 
-| Client | Output schema shown to the model | Evidence |
+| Client | Output schema shown to the model | What the requests held |
 | --- | --- | --- |
-| Claude Code 2.1.358 | No. Name, description and input schema only. | Observed in a session: the definition loaded for `cwms_list_parameters`, through deferred tool loading, had no output schema although the server publishes one. |
-| Codex CLI 0.180.0, normal tool calls | No. | Source at tag `rust-v0.180.0`: `output_schema` on `ResponsesApiTool` is marked `serde(skip)`, so it is left out of the request. |
-| Codex CLI 0.180.0, code mode | Yes, as a TypeScript return type with descriptions as comments, within a size limit. | Source at the same tag: `code-mode-protocol/src/description.rs` and `json_schema_types.rs`. Not observed in a run. |
+| Claude Code 2.1.358, tool search off | No | Name, description and input schema of all 11 tools. |
+| Claude Code 2.1.358, tool search on | No | At first, tool names only. The definition loaded later has no output schema (seen in a session on 2026-12-25, not in this capture). |
+| Codex CLI 0.180.0, code mode (`gpt-6.3-astra`, `gpt-5.6-sol`) | Yes, when the model looks a tool up | At first, one line about the server. A lookup in `ALL_TOOLS` returns the description, the server instructions, and a TypeScript declaration whose return type is the output schema, with descriptions as comments. |
+| Codex CLI 0.180.0, direct tool calls (a model name Codex does not know) | No | Name, description and input schema of all 11 tools. |
 
-Other clients, including Claude Desktop, were not checked. All of them receive the schemas
-over the wire, so `tests/test_tools_list_budget.py` limits their size.
+Code mode is the usual case for Codex: every model in the catalog we checked was set to
+`code_mode_only`. We scripted the lookup, so it shows what a model can read, not how many
+tools a model usually looks up.
+
+A Codex lookup returned 4,000 to 8,400 characters per tool. Of that, 1,500 to 4,400 were
+the return type and about 2,000 the server instructions, which come with every tool. All 11
+together were about 65,000 characters, more than Codex's default output limit of 10,000
+tokens, so the middle was cut. Text repeated across tools costs once for each tool looked
+up, and each definition has to make sense alone.
+
+Claude Desktop and other clients were not checked. All of them receive the schemas over the
+wire, so `tests/test_tools_list_budget.py` limits their size.
 
 ## Environment variables
 

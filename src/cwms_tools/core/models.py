@@ -219,9 +219,10 @@ class SensorDepth(CompactDumpMixin, BaseModel):
     unit: str = Field(description="Depth unit: 'ft' or 'm'.")
 
 
+# One row of `cwms_search_places` / `cwms_browse_region`. A class docstring here ships in
+# every output schema that uses the class, so these row models have none unless it adds
+# something the fields do not say (#306).
 class PlaceSummary(CompactDumpMixin, BaseModel):
-    """One result from `cwms_search_places` / `cwms_browse_region`."""
-
     model_config = ConfigDict(extra="forbid")
 
     office_id: str
@@ -270,8 +271,6 @@ class PlaceSummary(CompactDumpMixin, BaseModel):
 # The error envelope's `RepairHint` shape (#177), narrowed: `next_step` is the
 # branch key, so its values are an enum, and `message` is always set.
 class SearchRepairHint(RepairHint):
-    """A retryable next call to recover from a dead-end search (e.g. no office in scope)."""
-
     # Deliberate Pydantic field narrowing; ty 1.x flags it as a mutable override.
     next_step: Literal[  # ty: ignore[incompatible-mutable-override]
         "no_offices_in_scope",
@@ -553,9 +552,8 @@ class StatusClass(StrEnum):
     UNKNOWN = "unknown"
 
 
+# Outcome of the threshold lookup, on `cwms_get_value` and each `cwms_get_values` item.
 class LevelLookupStatus(StrEnum):
-    """Threshold-classification outcome on `cwms_get_value` responses."""
-
     SKIPPED = "skipped"
     COMPUTED = "computed"
     TIMED_OUT = "timed_out"
@@ -584,9 +582,8 @@ class ActiveThreshold(CompactDumpMixin, BaseModel):
     source_workaround: str | None = None
 
 
+# An applicable level whose value could not be resolved (#221).
 class UnresolvedThreshold(CompactDumpMixin, BaseModel):
-    """An applicable level whose value could not be resolved (#221)."""
-
     model_config = ConfigDict(extra="forbid")
 
     level_id: str
@@ -755,9 +752,8 @@ class HistoryPoint(CompactDumpMixin, BaseModel):
     )
 
 
+# Window-level reduction so 'how has X changed?' needs no client-side math.
 class HistorySummary(CompactDumpMixin, BaseModel):
-    """Window-level reduction so 'how has X changed?' needs no client-side math."""
-
     model_config = ConfigDict(extra="forbid")
 
     count: int = Field(
@@ -777,8 +773,6 @@ class HistorySummary(CompactDumpMixin, BaseModel):
 
 
 class HistoryBucket(CompactDumpMixin, BaseModel):
-    """One server-side rollup bucket (per hour or day in `bucket_offset`)."""
-
     model_config = ConfigDict(extra="forbid")
 
     timestamp: str = Field(
@@ -866,8 +860,6 @@ class HistoryResponse(CompactDumpMixin, SuccessResponse):
 
 
 class ProfileSensor(CompactDumpMixin, BaseModel):
-    """One depth sensor's latest reading in a `cwms_get_profile` result."""
-
     _keep_null: ClassVar[frozenset[str]] = frozenset({"value", "timestamp"})
     model_config = ConfigDict(extra="forbid")
 

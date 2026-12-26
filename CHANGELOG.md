@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name, ahead of partial matches with more parameters. Records with no data still sort
   last. A search cursor from an earlier version may return `invalid_cursor`; restart
   without it (#297).
-- Output schemas are shorter: text repeated on every tool was cut or dropped. Fields and
-  validation are unchanged (#306).
+- Output schemas are shorter: text repeated on every tool, or already said by the field it
+  describes, was cut. Fields and validation are unchanged (#306).
 - Seasonal levels are read through cwms-python's `get_level_as_timeseries` again.
   The workaround for cwms-python #286 made an equivalent request, so values do not
   change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
