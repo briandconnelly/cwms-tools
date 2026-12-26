@@ -185,16 +185,24 @@ def test_the_caller_deadline_bounds_the_wait_for_a_place(upstream, monkeypatch) 
     assert time.monotonic() - started < 0.2 + SLACK_S
 
 
-def test_a_place_that_comes_free_too_late_is_not_taken(upstream) -> None:
+def test_a_place_that_comes_free_too_late_is_not_taken(upstream, monkeypatch) -> None:
     """The waiter wakes after its budget (here, held up by the lock): nobody would read it."""
     _fill_registry()
+    waiting = threading.Event()
+    real_wait_for = values._flights_changed.wait_for
+
+    def wait_for(*args: Any) -> bool:
+        waiting.set()  # the lock is held here and released only by the wait itself
+        return real_wait_for(*args)
+
+    monkeypatch.setattr(values._flights_changed, "wait_for", wait_for)
     out: list[Any] = []
     key = ("SWT", "FOSS", "Elev", "ft", AT + timedelta(days=1))
     waiter = threading.Thread(
         target=lambda: out.append(values._start_flight(key, timeout=0.1)), daemon=True
     )
     waiter.start()
-    time.sleep(0.05)
+    assert waiting.wait(5), "the new key never waited for a place"
     with values._flights_lock:
         time.sleep(0.2)
         taken = values._flights.popitem()
