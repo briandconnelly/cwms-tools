@@ -105,8 +105,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A latest-value or profile read that receives fewer rows than CDA reports is now a temporary
-  `upstream_error`, as on history. It could pass for an empty window (#303).
+- A latest-value or profile read that receives fewer rows than CDA reports, or a malformed row
+  total, is now a temporary `upstream_error`, as on history. It could pass for an empty
+  window (#303).
+- `cwms_get_overview_section` no longer repeats a `chunk_id` sent without `section_id` in its
+  error, since it was never looked up (#307).
 - `last_data_timestamp` is always the time of an observation. It could be the time CWMS last
   wrote the series, or the wrong one of two times with different UTC offsets. It is now
   absent when the catalog has no observation time, and its description says that it can lag by

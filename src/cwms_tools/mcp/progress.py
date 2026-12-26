@@ -21,6 +21,12 @@ _FLUSH_S = 0.5
 MAX_NOTIFICATIONS = 10
 
 
+def _grace() -> float:
+    """Seconds a finished call may still wait for its sender, within its deadline."""
+    left = deadline.remaining()
+    return _FLUSH_S if left is None else min(_FLUSH_S, max(left, 0.0))
+
+
 @contextlib.asynccontextmanager
 async def notifications() -> AsyncGenerator[None]:
     """Report the block's milestones to the client, if it sent a progress token.
@@ -62,11 +68,12 @@ async def notifications() -> AsyncGenerator[None]:
             yield
         # Milestones queued by workers precede this in the loop's FIFO callback queue.
         loop.call_soon(queue.put_nowait, None)
-        left = deadline.remaining()
-        flush = _FLUSH_S if left is None else min(_FLUSH_S, max(left, 0.0))
-        await asyncio.wait({task}, timeout=flush)
+        await asyncio.wait({task}, timeout=_grace())
     finally:
+        # Let a cancelled send unwind before the result goes out. `wait` neither raises the
+        # task's outcome nor hides a cancellation of this call.
         task.cancel()
+        await asyncio.wait({task}, timeout=_grace())
 
 
 __all__ = ["notifications"]

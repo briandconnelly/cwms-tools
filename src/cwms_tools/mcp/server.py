@@ -372,8 +372,7 @@ def _overview_index_result(chunk_id: str | None) -> OverviewIndexResponse | Erro
             CwmsToolsError.of(
                 ErrorCode.USAGE_ERROR,
                 "chunk_id requires section_id.",
-                field="chunk_id",
-                value=chunk_id,
+                field="chunk_id",  # never looked up, so its text is not echoed
                 reason=("Pass section_id along with chunk_id, or omit both to get the index."),
             )
         )
@@ -391,8 +390,7 @@ def _capabilities_result(
             CwmsToolsError.of(
                 ErrorCode.USAGE_ERROR,
                 "The capabilities section has no chunks.",
-                field="chunk_id",
-                value=chunk_id,
+                field="chunk_id",  # never looked up, so its text is not echoed
                 reason="Omit chunk_id; use detail=full for the whole section.",
                 repair=RepairHint(
                     next_step="read_capabilities",

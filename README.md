@@ -104,7 +104,7 @@ The server exposes task-level tools:
 | `cwms_get_profile` | A depth profile of one parameter from the sensors on one string. |
 | `cwms_browse_region` | One office's locations, filtered by state, bounding box or kind. |
 | `cwms_publishers_for_parameter` | Publishers reporting a parameter across offices. |
-| `cwms_get_overview_section` | Sections of the bundled CWMS orientation guide. |
+| `cwms_get_overview_section` | Sections of the bundled CWMS orientation guide, or this server's capabilities. |
 | `cwms_list_offices` | USACE office codes, with guidance on which ones publish data. |
 
 ## Use from the command line

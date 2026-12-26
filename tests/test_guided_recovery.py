@@ -157,6 +157,28 @@ def test_no_query_hint_when_no_office_could_be_read(monkeypatch) -> None:
     assert out["partial"] is True and "query_hint" not in out
 
 
+def test_query_hint_carries_the_validated_offices(monkeypatch) -> None:
+    monkeypatch.setattr(
+        places.offices, "directory_for_validation", lambda **k: (["SWT", "MVS"], False)
+    )
+    monkeypatch.setattr(places.locations, "search", lambda *a, **k: [])
+    out = places.search_places("Foss Dam", office=["swt", "SWT", "BOGUS", ""])
+    assert out["query_hint"]["arguments"]["office"] == out["office"] == ["SWT"]
+
+
+def test_query_hint_claims_nothing_about_an_office_that_failed(monkeypatch) -> None:
+    def search(office: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        if office == "MVS":
+            raise CwmsToolsError.of(ErrorCode.UPSTREAM_ERROR, "down", temporary=True)
+        return []
+
+    monkeypatch.setattr(places.locations, "search", search)
+    out = places.search_places("Foss Dam", office=["SWT", "MVS"])
+    assert out["offices_searched"] == ["SWT", "MVS"]
+    assert "MVS: upstream_error" in out["partial_reasons"]
+    assert "in the offices read successfully" in out["query_hint"]["message"]
+
+
 def test_query_hint_stands_beside_the_scope_hint(monkeypatch) -> None:
     monkeypatch.setattr(places.locations, "search", lambda *a, **k: [])
     out = places.search_places("Foss Dam")
@@ -201,15 +223,17 @@ def test_a_value_has_no_note(detail) -> None:
 
 
 @DETAILS
-def test_an_incomplete_window_is_an_error_not_an_empty_one(detail) -> None:
+@pytest.mark.parametrize("total", [1, "pasted-secret", -1, True, 1.5, None])
+def test_an_incomplete_window_is_an_error_not_an_empty_one(detail, total) -> None:
     with responses.RequestsMock() as mocked:
         stub_catalog(mocked)
-        stub_series(mocked, series_body([], total=1))
+        stub_series(mocked, series_body([], total=total))
         out = _agree(
             cli(["value", "get", SPEC, "--detail", detail]),
             mcp("cwms_get_value", {**PLACE, "detail": detail}),
         )
     assert (out["error"]["code"], out["error"]["temporary"]) == ("upstream_error", True)
+    assert "pasted-secret" not in json.dumps(out)
 
 
 def _profile(monkeypatch, readings: dict[str, float | CwmsToolsError | None], **kwargs: Any):
@@ -327,6 +351,19 @@ def test_unknown_kind_lists_the_kinds_the_office_has(
         ),
         ({"extents": [None, {"latest-time": 7}]}, None),
         ({}, None),
+        # RFC3339 also allows a lowercase t or z, and a space; the text is returned as sent.
+        *(
+            (
+                {"extents": [{"latest-time": "2026-05-01T01:00:00Z"}, {"latest-time": later}]},
+                later,
+            )
+            for later in (
+                "2026-05-01t02:00:00+00:00",
+                "2026-05-01T02:00:00z",
+                "2026-05-01 02:00:00Z",
+            )
+        ),
+        ({"latest-time": "2026-05-01t02:00:00z"}, "2026-05-01t02:00:00z"),
         # A later date without a time is not an observation time.
         (
             {"extents": [{"latest-time": "2026-05-01T01:00:00Z"}, {"latest-time": "2026-05-02"}]},
@@ -389,6 +426,13 @@ def test_capabilities_is_reserved_and_other_branches_still_work() -> None:
     assert (err["code"], err["details"]["field"]) == ("usage_error", "chunk_id")
     repaired = mcp(err["repair"]["tool"], err["repair"]["arguments"])
     assert "capabilities" in repaired
+
+
+@pytest.mark.parametrize("scope", [{}, {"section_id": "capabilities"}])
+def test_a_chunk_id_that_was_not_looked_up_is_not_echoed(scope) -> None:
+    err = _section(**scope, chunk_id="pasted-secret")["error"]
+    assert err["details"]["field"] == "chunk_id"
+    assert "pasted-secret" not in json.dumps(err)
 
 
 def test_instructions_name_the_tool_path_before_the_rules() -> None:
@@ -533,6 +577,58 @@ def test_sending_progress_never_outlasts_the_deadline(monkeypatch) -> None:
     assert time.monotonic() - started < 4
 
 
+def test_the_sender_has_stopped_before_the_block_exits(monkeypatch) -> None:
+    started, stopped = asyncio.Event(), False
+
+    class Stuck:
+        async def report_progress(self, *args: Any) -> None:
+            nonlocal stopped
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                await asyncio.sleep(0)  # unwinding can take more than one loop turn
+                stopped = True
+
+    monkeypatch.setattr("fastmcp.server.dependencies.get_context", Stuck)
+
+    async def fail_mid_send() -> None:
+        async with notifications():
+            progress.expect(1, "things")
+            progress.step()
+            await asyncio.wait_for(started.wait(), 5)
+            raise ValueError("handler failed")
+
+    async def go() -> bool:
+        with pytest.raises(ValueError, match="handler failed"):
+            await fail_mid_send()
+        return stopped  # read before `asyncio.run` cancels what is left
+
+    assert asyncio.run(go())
+
+
+def test_stopping_the_sender_never_outlasts_the_deadline(monkeypatch) -> None:
+    class SlowToStop:
+        async def report_progress(self, *args: Any) -> None:
+            try:
+                await asyncio.sleep(30)
+            finally:
+                await asyncio.sleep(3)
+
+    monkeypatch.setattr("fastmcp.server.dependencies.get_context", SlowToStop)
+    monkeypatch.setattr(progress_module, "_FLUSH_S", 10.0)
+    monkeypatch.setattr(progress_module.deadline, "remaining", lambda: 0.05)
+
+    async def go() -> float:
+        began = time.monotonic()
+        async with notifications():
+            progress.expect(1, "things")
+            progress.step()
+        return time.monotonic() - began
+
+    assert asyncio.run(go()) < 1.5
+
+
 def test_a_stuck_sender_delays_the_result_only_briefly(monkeypatch) -> None:
     from fastmcp.server.context import Context
 
@@ -616,7 +712,15 @@ def test_progress_is_silent_outside_a_request() -> None:
     assert asyncio.run(go()) == "ok"
 
 
-@pytest.mark.parametrize("tool", ["cwms_search_places", "cwms_get_history", "cwms_get_profile"])
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "cwms_search_places",
+        "cwms_get_history",
+        "cwms_get_profile",
+        "cwms_publishers_for_parameter",
+    ],
+)
 def test_slow_tools_say_so(tool) -> None:
     async def describe() -> dict[str, str]:
         return {t.name: t.description or "" for t in await build_server().list_tools()}
