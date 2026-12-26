@@ -34,6 +34,7 @@ TOOL_INVENTORY: list[str] = [
     "cwms_describe_place",
     "cwms_list_parameters",
     "cwms_get_value",
+    "cwms_get_values",
     "cwms_get_history",
     "cwms_get_profile",
     "cwms_browse_region",
@@ -122,6 +123,9 @@ TOOL_ERROR_CODES: dict[str, list[str]] = {
     # rollup repair) if any code is an NW district stub (#183), else
     # `invalid_field` (#163).
     "cwms_publishers_for_parameter": ["ghost_office", "invalid_field", "upstream_error"],
+    # Reads fail per item, in `results[].error` with the codes of `cwms_get_value`; only a
+    # malformed request fails the call, before anything is read (#300).
+    "cwms_get_values": ["invalid_field"],
     "cwms_get_overview_section": ["invalid_field", "not_found", "usage_error"],
     # offices_payload() degrades upstream fetch / cache failures to the documented
     # fallback slice with partial: true; the only producer error path is the per-call
@@ -144,6 +148,7 @@ TOOL_LATENCY: dict[str, str] = {
     "cwms_describe_place": "network",
     "cwms_list_parameters": "network",
     "cwms_get_value": "network",
+    "cwms_get_values": "slow",
     "cwms_get_history": "slow",
     "cwms_get_profile": "slow",
     "cwms_browse_region": "network",
@@ -264,12 +269,16 @@ def capability_contract_payload() -> dict[str, Any]:
                 "cwms_get_value | cwms_get_history",
             ],
             "one_shot": "cwms_get_value",
+            "several_places": (
+                "cwms_get_values: up to 25 items, each with its own `office`, `name` and "
+                "`parameter`, and its own result."
+            ),
             "not_available": "Forecast endpoints and attachments (see does_not, data_provenance).",
         },
         "data_provenance": (
-            "cwms_get_value, cwms_get_history and cwms_get_profile read an ordinary "
-            "timeseries chosen by parameter and publisher rank. On cwms_get_value and "
-            "cwms_get_history, `ts_id_alternatives_count` counts the other series that "
+            "cwms_get_value, cwms_get_values, cwms_get_history and cwms_get_profile read an "
+            "ordinary timeseries chosen by parameter and publisher rank. On all but "
+            "cwms_get_profile, `ts_id_alternatives_count` counts the other series that "
             "matched, and passing `ts_id` reads exactly that one or fails. CWMS can store "
             "computed or forecast values in such a series, and its provenance is not "
             "verified here: check the returned ts_id (its type and version segments) "
@@ -346,7 +355,8 @@ def capability_contract_payload() -> dict[str, Any]:
                 "stable, branchable contract across MCP clients; isError is an additive "
                 "signal layered on top, not the discriminator. A missing, unknown, "
                 "wrong-type or out-of-enum argument is `invalid_field`: `message` names "
-                "every rejected argument, `details` describes the first. Only a call "
+                "the rejected arguments (five at most, then a count), `details` describes "
+                "the first. Only a call "
                 "to an unknown tool, or a malformed request, is a plain protocol "
                 "error without the envelope. The error object's full field "
                 "set is documented in the error branch of each tool's outputSchema; "
@@ -390,7 +400,14 @@ def capability_contract_payload() -> dict[str, Any]:
                 "then gives `reason`: `unrecognized_level_crossed` (the value is at or above "
                 "the named `levels`, whose names carry no known meaning) or "
                 "`no_flood_side_level` (no watch, action or flood level was evaluated, so "
-                "nothing supports `nominal`)."
+                "nothing supports `nominal`). "
+                "Items of cwms_get_values list full level ids instead: `thresholds_crossed` "
+                "and `thresholds_not_crossed` for `thresholds_active`, and "
+                "`thresholds_unresolved` without reasons; use cwms_get_value for those."
+            ),
+            "busy": (
+                "`level_lookup_status: 'busy'`: other level lookups held every place for the "
+                "whole 8 s budget, so this one never started. Retry later."
             ),
             "timed_out_retry": (
                 "On `level_lookup_status: 'timed_out'` in a long-lived MCP server, "

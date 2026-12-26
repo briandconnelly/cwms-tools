@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import re
 import threading
+import time
 from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
@@ -92,9 +93,10 @@ def get_value(
 
     - `"skipped"`: classification was not requested.
     - `"computed"`: thresholds were resolved and applied.
-    - `"timed_out"`: the upstream level lookup exceeded the budget (or too many
-      distinct lookups are pending). The shared lookup keeps running under its own
-      deadline; a retry joins it, and a completely-read level
+    - `"busy"`: `MAX_PENDING_LOOKUPS` other lookups were running for the whole budget, so
+      this one never started. A retry may help.
+    - `"timed_out"`: the upstream level lookup exceeded the budget. The shared lookup
+      keeps running under its own deadline; a retry joins it, and a completely-read level
       listing is cached and may make it faster. A caller whose wait expires before
       pagination finishes gets this status, not `lookup_failed`.
     - `"partial"`: some applicable levels resolved and some did not (an
@@ -925,7 +927,8 @@ class RawThresholds:
 
 
 #: Distinct `(office, location, parameter, unit, at)` lookups allowed in flight at once.
-#: Beyond this a new key is refused immediately (`timed_out`) rather than queued.
+#: Beyond this a new key waits, within its caller's status budget, for one to finish; if
+#: none does it is not started (`busy`).
 MAX_PENDING_LOOKUPS = 4
 
 
@@ -941,6 +944,8 @@ class _Flight:
 
 
 _flights_lock = threading.Lock()
+#: Notified, holding `_flights_lock`, whenever a flight starts or ends.
+_flights_changed = threading.Condition(_flights_lock)
 _flights: dict[tuple[str, str, str, str, datetime], _Flight] = {}
 
 
@@ -950,15 +955,30 @@ def pending_lookups() -> int:
         return len(_flights)
 
 
-def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
-    """Join the flight for `key`, starting it if absent; None when the cap refuses a new key."""
+def _start_flight(
+    key: tuple[str, str, str, str, datetime], *, timeout: float = 0.0
+) -> _Flight | None:
+    """Join the flight for `key`, starting it if absent.
+
+    At the cap, a new key waits up to `timeout` for a place, or for another caller to start
+    the same key. None when neither happens.
+    """
     with _flights_lock:
+        late = False
+        if key not in _flights and len(_flights) >= MAX_PENDING_LOOKUPS:
+            give_up = time.monotonic() + timeout
+            _flights_changed.wait_for(
+                lambda: key in _flights or len(_flights) < MAX_PENDING_LOOKUPS, timeout
+            )
+            # Waking can take longer than the wait: start nothing the caller gave up on.
+            late = time.monotonic() >= give_up
         flight = _flights.get(key)
         if flight is not None:
             return flight
-        if len(_flights) >= MAX_PENDING_LOOKUPS:
+        if late or len(_flights) >= MAX_PENDING_LOOKUPS:
             return None
         flight = _flights[key] = _Flight()
+        _flights_changed.notify_all()  # a caller waiting with this same key can join now
 
     def _finish() -> None:
         # Signal and unregister in one critical section: no window where a new caller
@@ -966,6 +986,7 @@ def _start_flight(key: tuple[str, str, str, str, datetime]) -> _Flight | None:
         with _flights_lock:
             _flights.pop(key, None)
             flight.done.set()
+            _flights_changed.notify_all()
 
     def _target() -> None:
         try:
@@ -1018,17 +1039,18 @@ def _resolve_thresholds_with_timeout(
     join one lookup instead of starting another. It runs on a daemon thread (so an
     abandoned lookup never blocks process exit), its upstream requests share the
     `CWMS_TOOLS_WORKERS` permit pool (`concurrency.upstream_slot`), and at most
-    `MAX_PENDING_LOOKUPS` distinct keys run at once; further keys return `timed_out`
-    immediately. The lookup runs under its own transport deadline, so it finishes
-    or fails on its own after a caller gives up. Only a completely read listing
-    (`levels.list_levels`; an incomplete one raises and is never cached) is cached, so a
-    finished background lookup warms the listing, not per-level values.
+    `MAX_PENDING_LOOKUPS` distinct keys run at once; a further key waits for a place within
+    the same `timeout` and is `busy` if none comes free. The lookup runs under its
+    own transport deadline, so it finishes or fails on its own after a caller gives up.
+    Only a completely read listing (`levels.list_levels`; an incomplete one raises and is
+    never cached) is cached, so a finished background lookup warms the listing,
+    not per-level values.
     Each caller classifies against its own observation.
 
     Returns `(thresholds_active, status_class, level_lookup_status, thresholds_unresolved,
     level_lookup_temporary)`.
     `level_lookup_status` is one of: `computed` (every applicable level resolved),
-    `partial` (some did not: class is forced to `unknown`), `timed_out`, `unresolved`
+    `partial` (some did not: class is forced to `unknown`), `timed_out`, `busy`, `unresolved`
     (levels apply but none is known to be in the observation's unit), `no_levels`
     (listing succeeded, nothing resolved, no upstream failure) or `lookup_failed`
     (listing failed or was incomplete, or nothing resolved and at least one read failed
@@ -1038,14 +1060,15 @@ def _resolve_thresholds_with_timeout(
     left = deadline.remaining()
     if left is not None and left <= 0:
         return [], "unknown", "timed_out", [], None  # budget already spent: don't start the lookup
-    flight = _start_flight((office, location, parameter, unit, at))
-    if flight is None:
-        return [], "unknown", "timed_out", [], None  # too many distinct lookups pending
-    # Each caller stops waiting at min(its status budget, its own overall deadline).
-    left = deadline.remaining()
+    # Each caller stops waiting at min(its status budget, its own overall deadline), time
+    # spent waiting for a place included.
     if left is not None:
-        timeout = min(timeout, max(left, 0.0))
-    if not flight.done.wait(timeout):
+        timeout = min(timeout, left)
+    give_up = time.monotonic() + timeout
+    flight = _start_flight((office, location, parameter, unit, at), timeout=timeout)
+    if flight is None:
+        return [], "unknown", "busy", [], None
+    if not flight.done.wait(max(give_up - time.monotonic(), 0.0)):
         return [], "unknown", "timed_out", [], None
     raw = flight.result
     if flight.error is not None:

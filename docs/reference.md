@@ -145,7 +145,52 @@ read. `status_class` is then `unknown`. `level_lookup_status` is:
 - `unresolved` if none could, no read failed, and at least one has reason `unit_mismatch`;
 - `no_levels` if none could for other reasons, such as levels that carry no number.
 
+### When the lookup does not finish
+
+The lookup has 8 seconds. After that the value is returned without a class:
+
+- `timed_out`: CDA had not answered. A server keeps the lookup running, so a retry can join it.
+- `busy`: other lookups held all 4 places for the whole time, so this one never started.
+
 ## MCP
+
+### Reading several places at once
+
+`cwms_get_values` reads the latest value for 1 to 25 `items`, each an `office`, `name`,
+`parameter` and optional `ts_id`. `window_hours`, `unit` and `with_status` apply to all of
+them. A malformed request is refused before anything is read, and the error names the item,
+such as `items[2].ts_id`.
+
+There is one result per item, in request order. A failed item has `ok: false` and its own
+`error`. Its `repair`, when there is one, covers that item alone: usually `cwms_get_value`
+with corrected arguments, or a tool that finds the right id. `partial` is true when any
+item failed. In `counts`, `requested` is `ok` plus `failed`, `empty` counts the `ok` items
+with no value in the window, and `status_unknown` the `ok` items whose `status_class` is
+`unknown`.
+
+With `with_status`, each `ok` item sorts the levels into three lists. They use full level ids,
+because two levels at one place can share a name:
+
+| Field | Levels |
+| --- | --- |
+| `thresholds_crossed` | The value is at or above these. Has the level's id, its value and the difference. |
+| `thresholds_not_crossed` | The value is below these. Level ids only. |
+| `thresholds_unresolved` | Apply here, but could not be compared. Level ids only. |
+
+A level in none of the lists is not established: the place may not define it, or
+`level_lookup_status` says why the lookup did not finish. Do not count it as not crossed.
+
+All items share one call deadline (60 seconds by default). Items read by then are returned,
+and the rest fail with a temporary `upstream_error`. A call reads at most half of
+`CWMS_TOOLS_WORKERS` items at a time, rounded up. With 2 or more workers, that leaves some
+for other calls.
+
+With `with_status`, 25 Oklahoma reservoirs took 45 seconds with nothing cached (2026-12-25), and
+3 of their lookups timed out. Send fewer items if your client gives up sooner.
+
+The CLI equivalent is `value get` with several ids. It returns the full threshold list, takes
+any number of ids, and gives each its own deadline. The fields that both return have the same
+values.
 
 ### Transports and protocol versions
 
@@ -184,7 +229,8 @@ A search over many uncached offices, a long history or a deep profile can take 1
 more. Each call has one overall time budget, `CWMS_TOOLS_DEADLINE` (60 seconds by default).
 
 If the client sends a progress token, `cwms_search_places` and
-`cwms_publishers_for_parameter` report offices, and `cwms_get_profile` sensors, in at most 10 notifications per call.
+`cwms_publishers_for_parameter` report offices, `cwms_get_profile` sensors and
+`cwms_get_values` items, in at most 10 notifications per call.
 `cwms_get_history` has no milestones to report. Nothing is sent without a
 token, or after the result. The CLI reports no progress.
 

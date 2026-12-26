@@ -18,7 +18,7 @@ agent-facing) and put maintainer-only rationale in a regular comment instead.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -559,6 +559,7 @@ class LevelLookupStatus(StrEnum):
     SKIPPED = "skipped"
     COMPUTED = "computed"
     TIMED_OUT = "timed_out"
+    BUSY = "busy"
     PARTIAL = "partial"
     UNRESOLVED = "unresolved"
     NO_LEVELS = "no_levels"
@@ -655,6 +656,89 @@ class ValueWithContextResponse(CompactDumpMixin, SuccessResponse):
     )
     truncated: bool = False
     truncation_hint: str | None = None
+    source: SourceMeta
+
+
+#: Text with something in it besides whitespace.
+_NonBlank = Annotated[str, Field(pattern=r"\S")]
+
+
+class ValueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    office: _NonBlank
+    name: _NonBlank
+    parameter: _NonBlank
+    ts_id: str | None = None
+
+
+class CrossedThreshold(CompactDumpMixin, BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    level_id: str
+    value: float
+    delta: float
+    zone: Literal["flood", "action", "watch", "nominal"] | None = None
+
+
+# The error envelope without its per-call provenance; `ErrorEnvelope`'s own schema is long.
+class BatchItemError(CompactDumpMixin, BaseModel):
+    _keep_null: ClassVar[frozenset[str]] = frozenset({"retry_after_ms"})
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    message: str
+    details: dict[str, Any] | None = None
+    repair: dict[str, Any] | None = None
+    temporary: bool
+    retry_after_ms: int | None
+
+
+class BatchItem(CompactDumpMixin, BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    office: str
+    name: str
+    parameter: str
+    ok: bool = Field(description="False: see `error`. True without `value`: none in the window.")
+    ts_id: str | None = None
+    ts_id_alternatives_count: int | None = None
+    publisher: str | None = None
+    value: float | None = None
+    unit: str | None = None
+    timestamp: str | None = None
+    status_class: StatusClass | None = None
+    status_unknown: StatusUnknown | None = None
+    level_lookup_status: LevelLookupStatus | None = None
+    level_lookup_temporary: bool | None = None
+    thresholds_crossed: list[CrossedThreshold] | None = Field(
+        default=None, description="Levels the value is at or above."
+    )
+    thresholds_not_crossed: list[str] | None = Field(
+        default=None,
+        description="Levels it is below. One in neither list is not established: "
+        "undefined there, or unresolved.",
+    )
+    thresholds_unresolved: list[str] | None = None
+    error: BatchItemError | None = None
+
+
+class BatchCounts(CompactDumpMixin, BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requested: int
+    ok: int
+    empty: int = Field(description="`ok` items with no value in the window.")
+    failed: int
+    status_unknown: int | None = None
+
+
+class ValuesResponse(CompactDumpMixin, SuccessResponse):
+    model_config = ConfigDict(extra="forbid")
+
+    partial: bool = Field(description="True when any item failed.")
+    counts: BatchCounts
+    results: list[BatchItem] = Field(description="One per item, in request order.")
     source: SourceMeta
 
 

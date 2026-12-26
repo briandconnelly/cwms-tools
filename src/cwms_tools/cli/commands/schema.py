@@ -414,7 +414,7 @@ def _commands() -> list[dict[str, Any]]:
                 "timeout the "
                 "value is still returned). Pass --with-status to opt in; the "
                 "response always carries `level_lookup_status` so callers can distinguish "
-                "skipped/computed/partial/unresolved/timed_out/no_levels/lookup_failed; "
+                "skipped/computed/partial/unresolved/timed_out/busy/no_levels/lookup_failed; "
                 "`partial` (individual levels unresolved) forces status_class `unknown` and lists "
                 "`thresholds_unresolved`; an incomplete /levels listing is `lookup_failed`."
             ),

@@ -103,7 +103,7 @@ def get(
                 "the value is still returned with "
                 "`level_lookup_status: 'timed_out'` and no thresholds. When ON "
                 "the response carries `status_class` plus `level_lookup_status` "
-                "(computed, partial, unresolved, timed_out, no_levels or lookup_failed). "
+                "(computed, partial, unresolved, timed_out, busy, no_levels or lookup_failed). "
                 "`partial` means some applicable levels did not resolve: "
                 "`status_class` is then `unknown`, `thresholds_active` holds the "
                 "resolved ones and `thresholds_unresolved` names the rest with a "
