@@ -104,7 +104,8 @@ INPUT_CEILING = 12_000
 #: shorter descriptions: measured 51,484 (2026-12-25; total 68,621).
 #: #302-#309 added hints and notes; #306 cut text repeated on every tool: 51,191
 #: (2026-12-25; total 68,720). See docs/reference.md for what clients show the model.
-#: #300's `cwms_get_values` measured 57,169; descriptions 4,374.
+#: Lowered from 52,000 to 51,500 to hold the #306 reduction, then raised for #300's
+#: `cwms_get_values`: measured 57,169; descriptions 4,374.
 OUTPUT_CEILING = 58_000
 DESCRIPTION_CEILING = 4_500
 

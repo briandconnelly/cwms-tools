@@ -13,7 +13,7 @@ from typing import Any
 import cwms
 import pytest
 import responses
-from fastmcp import Client
+from fastmcp import Client, Context
 from mcp.server.session import ServerSession
 from mcp.server.streamable_http import REQUEST_STREAM_BUFFER_SIZE
 
@@ -29,6 +29,7 @@ from cwms_tools.core import (
 )
 from cwms_tools.core.cache import Cache, set_cache
 from cwms_tools.core.errors import CwmsToolsError, ErrorCode
+from cwms_tools.mcp import progress as progress_module
 from cwms_tools.mcp import resources
 from cwms_tools.mcp.progress import MAX_NOTIFICATIONS, notifications
 from cwms_tools.mcp.server import INSTRUCTIONS, build_server
@@ -516,6 +517,20 @@ def test_a_failing_sender_never_replaces_the_result(monkeypatch) -> None:
     monkeypatch.setattr(places.locations, "search", lambda *a, **k: [])
     out, seen = _call_with_progress("cwms_search_places", {"query": "x", "office": ["SWT", "MVS"]})
     assert out["ok"] is True and seen == []
+
+
+def test_sending_progress_never_outlasts_the_deadline(monkeypatch) -> None:
+    async def stuck(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(Context, "report_progress", stuck)
+    monkeypatch.setattr(progress_module, "_FLUSH_S", 10.0)
+    monkeypatch.setattr(places.locations, "search", lambda *a, **k: [])
+    monkeypatch.setenv("CWMS_TOOLS_DEADLINE", "1")
+    started = time.monotonic()
+    out, _ = _call_with_progress("cwms_search_places", {"query": "x", "office": "SWT"})
+    assert out["ok"] is True
+    assert time.monotonic() - started < 4
 
 
 def test_a_stuck_sender_delays_the_result_only_briefly(monkeypatch) -> None:
