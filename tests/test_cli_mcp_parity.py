@@ -791,12 +791,18 @@ def test_describe_place_empty_and_missing_data_at_parity(
     failed, or the place has series) is left out, as is the absent `project`."""
     raw = {
         **_producer_payload(DESCRIBE),
+        "parameters": [],
+        "parameter_count": 0,
+        "publishers": [],
         "ts_ids": [],
         "data_at": data_at,
         "project": None,
         "last_data_timestamp": None,
         "partial": True,
-        "partial_reasons": ["not_a_project", "data_at_lookup_failed: upstream_error"],
+        "partial_reasons": [
+            "not_a_project",
+            *(["data_at_lookup_failed: upstream_error"] if data_at is None else []),
+        ],
     }
     monkeypatch.setattr(places, "describe_place", lambda *a, **k: copy.deepcopy(raw))
     cli_data = _cli_data(DESCRIBE, ["place", "describe", "SWT/FOSS", "--detail", detail])

@@ -15,7 +15,7 @@ from typing import Any, cast
 import pytest
 from pydantic import BaseModel
 
-from cwms_tools.core import models
+from cwms_tools.core import errors, models
 from cwms_tools.core._compact import CompactDumpMixin
 from cwms_tools.core.models import (
     BatchItem,
@@ -163,18 +163,34 @@ def test_partial_reasons_lists_every_reason_describe_place_can_add() -> None:
 # --- `response_shape` in capabilities --------------------------------------------------
 
 
+#: Every null `response_shape` promises: the model that keeps it, and the words that say so.
+_PROMISED: dict[tuple[str, str], str] = {
+    ("ValueWithContextResponse", "value"): "`cwms_get_value` reading",
+    ("ValueWithContextResponse", "timestamp"): "`cwms_get_value` reading",
+    ("HistoryPoint", "value"): "history point",
+    ("HistoryPoint", "timestamp"): "history point",
+    ("ProfileSensor", "value"): "profile sensor",
+    ("ProfileSensor", "timestamp"): "profile sensor",
+    ("HistoryResponse", "summary"): "history's `summary`",
+    ("BatchItemError", "retry_after_ms"): "`retry_after_ms` on every error",
+    ("ErrorEnvelope", "retry_after_ms"): "`retry_after_ms` on every error",
+}
+
+
 def test_response_shape_names_every_kept_null() -> None:
-    """Each `_keep_null` field in the models is named; the rule has no silent exception."""
-    text = capability_contract_payload()["response_shape"]
+    """Per model, not per field name: a model that stops keeping a null must fail here
+    even while another model still keeps a field of the same name."""
     kept = {
-        field
-        for value in vars(models).values()
-        if isinstance(value, type) and issubclass(value, CompactDumpMixin)
-        for field in value._keep_null
+        (cls.__name__, field)
+        for module in (models, errors)
+        for cls in vars(module).values()
+        if isinstance(cls, type) and issubclass(cls, CompactDumpMixin)
+        for field in cls._keep_null
     }
-    assert kept == {"value", "timestamp", "summary", "retry_after_ms"}
-    for field in kept:
-        assert f"`{field}`" in text, field
+    assert kept == set(_PROMISED)
+    text = capability_contract_payload()["response_shape"]
+    for (_, field), words in _PROMISED.items():
+        assert f"`{field}`" in text and words in text, words
     assert "upstream records" in text
 
 
