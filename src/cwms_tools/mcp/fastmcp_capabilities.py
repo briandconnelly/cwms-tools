@@ -6,8 +6,9 @@ module records which assumptions held and which need a fallback. Findings are
 folded into the capability fingerprint via canonical_fingerprint's
 runtime_baseline input so changes are observable.
 
-Verified against fastmcp == 4.2.9 (MCP SDK 2.3.0) on 2026-12-13; previously
-4.0.11 on 2026-10-11; originally spiked against 3.4.2 on 2026-06-10.
+Verified against fastmcp == 4.2.11 (MCP SDK 2.4.1) on 2026-12-28; previously
+4.2.9 (MCP SDK 2.3.0) on 2026-12-13; 4.0.11 on 2026-10-11; originally spiked
+against 3.4.2 on 2026-06-10.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ VERIFIED: Final[dict[str, str]] = {
 FALLBACKS: Final[dict[str, str]] = {}
 
 #: Pinned version against which VERIFIED/FALLBACKS were measured.
-VERIFIED_AGAINST: Final[str] = "4.2.9"
+VERIFIED_AGAINST: Final[str] = "4.2.11"
 
 
 def installed_fastmcp_version() -> str:
