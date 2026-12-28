@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-28
+
 ### Changed
+
+- Refresh locked dependencies (including `fastmcp` 4.2.11, `mcp` 2.4.1, `typer` 0.30.2,
+  `diskcache` 5.6.4, `starlette` 1.11.2, `uvicorn` 0.58.0, `ruff` 0.17.8, and `ty` 1.5.0)
+  and update the verified FastMCP baseline to `4.2.11` (which updates the capability
+  `fingerprint`).
 
 - The error for a rejected MCP call names at most five of the problems, then counts the rest,
   so a wholly malformed batch gets a short answer (#300).
@@ -20,18 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for that. `data_at` is unchanged (#296).
 - **Breaking:** `status_class` is `nominal` only when at least one watch, action or flood
   level was evaluated. A ladder of floors or unrecognized names alone is now `unknown` (#294).
-- `cwms_search_places` and `place search` rank an exact catalog id, then an exact public
-  name, ahead of partial matches with more parameters. Records with no data still sort
-  last. A search cursor from an earlier version may return `invalid_cursor`; restart
-  without it (#297).
+- **Behaviour change:** `cwms_search_places` and `place search` rank an exact catalog id,
+  then an exact public name, ahead of partial matches with more parameters. Records with
+  no data still sort last. A search cursor from an earlier version may return
+  `invalid_cursor`; restart without it (#297).
 - Output schemas are shorter: text repeated on every tool, or already said by the field it
   describes, was cut. Fields and validation are unchanged (#306).
 - Seasonal levels are read through cwms-python's `get_level_as_timeseries` again.
   The workaround for cwms-python #286 made an equivalent request, so values do not
   change when the observation has a unit. `source_workaround: "issue-286"` no longer appears on thresholds, and
   `active_workarounds` in `cwms://capabilities` is now empty.
-- `cwms_get_history` and `cwms-tools value history` refuse a window with more than
-  400,000 points, or a rollup with more than 5,000 buckets, with `usage_error`. They
+- **Breaking:** `cwms_get_history` and `cwms-tools value history` refuse a window with more
+  than 400,000 points, or a rollup with more than 5,000 buckets, with `usage_error`. They
   used to process any size. Split the window, or go from hourly to daily buckets (#278).
 - `level_lookup_status` has a new value, `unresolved`: thresholds exist, but none could be
   compared because a unit is missing or different (#277).
@@ -57,14 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server instructions, `cwms://capabilities`, tool descriptions and CLI help no longer
   imply that every value is an observation. The tools do not read CDA's forecast
   endpoints, but a series they select may hold computed or forecast values (#281).
-- Server instructions are laid out as short rules and routing, and name their final line
-  near the top so an agent can tell whether its copy was cut off (#286).
-- Server instructions are about a third shorter (1,347 characters, from 1,993), because
-  Codex CLI in code mode repeats them with every tool a model looks up. The references
-  section is gone: the tracker URL and what counts as a defect are in `issues_url` and
-  `issue_reporting` on `cwms://capabilities`, which `cwms_get_overview_section` with
-  `section_id='capabilities'` and `detail='full'` also returns. The first-call rules and
-  the end marker are unchanged (#316).
+- Server instructions are laid out as short rules and routing (1,347 characters), and
+  name their final line near the top so an agent can tell whether its copy was cut off
+  (#286, #316). The references section moved to `issues_url` and `issue_reporting` on
+  `cwms://capabilities`, which `cwms_get_overview_section` with
+  `section_id='capabilities'` and `detail='full'` also returns.
 - `cwms_get_overview_section` omits `body` and `next_chunk_id` when they do not apply,
   instead of sending null (#286).
 - Rewrote the README as a short introduction for new users, with a worked example,
@@ -1627,7 +1631,8 @@ as both a [FastMCP 3](https://gofastmcp.com/) server and a
   ~68 offices) in v0.1.0; `cwms_publishers_for_parameter` answers
   from cached + bounded-fetch offices only.
 
-[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/briandconnelly/cwms-tools/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...v0.12.0
 [0.11.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.10.0...4e991c9
 [0.10.0]: https://github.com/briandconnelly/cwms-tools/compare/v0.9.0...v0.10.0
