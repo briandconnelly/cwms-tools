@@ -144,6 +144,7 @@ def test_query_hint_keeps_the_state_scope(monkeypatch) -> None:
 def test_no_query_hint_when_the_words_did_match(monkeypatch) -> None:
     """The parameter filter dropped the match, so the query was fine."""
     monkeypatch.setattr(places.locations, "search", lambda *a, **k: [_row("FOSS")])
+    monkeypatch.setattr(places.catalog, "enrich_locations", lambda *a, **k: [_row("FOSS")])
     out = places.search_places("Foss Dam", office="SWT", parameter="Stage")
     assert out["results"] == [] and "query_hint" not in out
 
