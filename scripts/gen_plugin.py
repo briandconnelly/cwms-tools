@@ -51,6 +51,12 @@ LAUNCH_ARGS = [
     "stdio",
 ]
 
+# Installed plugin directories (${PLUGIN_ROOT}) may be read-only, so direct uv
+# to create its virtualenv inside the writable ${PLUGIN_DATA} directory.
+LAUNCH_ENV = {
+    "UV_PROJECT_ENVIRONMENT": "${PLUGIN_DATA}/venv",
+}
+
 
 def build_plugin_manifest() -> dict[str, Any]:
     """Build the Agent Plugins 1.1.0 ``plugin.json`` document."""
@@ -83,6 +89,7 @@ def build_mcp_config() -> dict[str, Any]:
                 "type": "stdio",
                 "command": "uv",
                 "args": list(LAUNCH_ARGS),
+                "env": dict(LAUNCH_ENV),
             }
         },
     }

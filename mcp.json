@@ -15,7 +15,10 @@
         "serve",
         "--transport",
         "stdio"
-      ]
+      ],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${PLUGIN_DATA}/venv"
+      }
     }
   }
 }

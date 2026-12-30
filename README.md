@@ -66,7 +66,9 @@ This repository is a portable
 `uv run` against the repository's `uv.lock`, so
 [uv](https://docs.astral.sh/uv/) must be installed and on your `PATH`.
 
-In **Antigravity**:
+In **Antigravity** (requires Agent Plugins 1.1 support — available in the
+Antigravity App, or in `agy` with `enable-agent-plugins-spec` and
+`enable-agent-plugins-spec-1-1` enabled):
 
 ```bash
 agy plugin install https://github.com/briandconnelly/cwms-tools

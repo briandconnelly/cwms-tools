@@ -92,3 +92,4 @@ def test_mcp_json_launch_matches_manifest() -> None:
         for arg in manifest["server"]["mcp_config"]["args"]
     ]
     assert server["args"] == expected_args
+    assert server["env"] == {"UV_PROJECT_ENVIRONMENT": "${PLUGIN_DATA}/venv"}
