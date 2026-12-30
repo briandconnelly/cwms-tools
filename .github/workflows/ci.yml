@@ -195,6 +195,9 @@ jobs:
       - name: Manifest is in sync with pyproject and the live server
         run: uv run python scripts/gen_manifest.py --check
 
+      - name: Agent Plugin manifests are in sync with pyproject
+        run: uv run python scripts/gen_plugin.py --check
+
   publish:
     name: Publish to PyPI (on tag)
     runs-on: ubuntu-latest

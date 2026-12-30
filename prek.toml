@@ -66,6 +66,15 @@ pass_filenames = false
 files = "^(pyproject\\.toml|manifest\\.json|scripts/gen_manifest\\.py|src/cwms_tools/mcp/.*\\.py)$"
 
 [[repos.hooks]]
+id = "gen-plugin"
+name = "Agent Plugin manifests in sync (gen_plugin --check)"
+language = "system"
+entry = "uv run python scripts/gen_plugin.py --check"
+pass_filenames = false
+# Regenerate when pyproject metadata, plugin manifests, or the generator change.
+files = "^(pyproject\\.toml|plugin\\.json|mcp\\.json|scripts/gen_plugin\\.py)$"
+
+[[repos.hooks]]
 id = "pytest-fast"
 name = "pytest (fast subset)"
 language = "system"

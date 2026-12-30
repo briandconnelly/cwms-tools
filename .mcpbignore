@@ -20,6 +20,8 @@ docs/
 scripts/
 Makefile
 prek.toml
+plugin.json
+mcp.json
 cwms-overview.md
 CLAUDE.md
 AGENTS.md

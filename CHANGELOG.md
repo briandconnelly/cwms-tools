@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Package the repository as a portable [Agent Plugin](https://agent-plugins.org/specification)
+  (spec 1.1.0) via root `plugin.json` and `mcp.json`, generated from `pyproject.toml` by
+  `scripts/gen_plugin.py` and validated against the 1.1.0 JSON Schemas in tests.
+
 ## [0.13.0] - 2026-12-28
 
 ### Changed
