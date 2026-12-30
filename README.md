@@ -58,13 +58,20 @@ verify whether that series is observed, computed or forecast, so check the `ts_i
 
 ## Use with an AI agent (MCP)
 
+Choose **one** installation method below (installing both the Agent Plugin and
+the marketplace plugin in the same client can register the server twice): use
+the **Agent Plugin** if your client supports Agent Plugins 1.1.0 (`stdio` MCP
+servers) and you want the repository's locked dependencies; use the
+**`briandconnelly-plugins` marketplace** in Claude Code or Codex to run the
+latest PyPI release via `uvx`.
+
 ### Agent Plugin
 
 This repository is a portable
 [Agent Plugin](https://agent-plugins.org/specification) (spec 1.1.0), defined by
-`plugin.json` and `mcp.json` at the repo root. It launches the MCP server via
-`uv run` against the repository's `uv.lock`, so
-[uv](https://docs.astral.sh/uv/) must be installed and on your `PATH`.
+`plugin.json` and `mcp.json` at the repo root. It requires a client that
+supports `stdio` MCP servers and [uv](https://docs.astral.sh/uv/) on your
+`PATH`, launching the server via `uv run` against the repository's `uv.lock`.
 
 In **Antigravity** (requires Agent Plugins 1.1 support — available in the
 Antigravity App, or in `agy` with `enable-agent-plugins-spec` and
