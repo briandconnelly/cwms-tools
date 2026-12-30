@@ -136,7 +136,9 @@ def test_a_malformed_reading_fails_only_its_own_item(series, monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("broken", [{}, {"thresholds_active": [{}]}])
-def test_an_unusable_payload_fails_only_its_own_item(broken, series, monkeypatch) -> None:
+def test_an_unusable_payload_fails_only_its_own_item(
+    broken, series, level_values, monkeypatch
+) -> None:
     series["A"] = 1.0
     real = values.get_value
 

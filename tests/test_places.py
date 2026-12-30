@@ -2428,6 +2428,7 @@ def test_search_places_cursor_rejects_reorder_with_same_total(monkeypatch):
     before = [_row("A", count=1), _row("B", incomplete="upstream_error"), _row("C")]
     after = [_row("A", count=1), _row("B", count=2), _row("C")]
     _gather_returning(monkeypatch, [before, after])
+    monkeypatch.setattr(places.catalog, "enrich_locations", lambda *a, **kw: [])
     page1 = places.search_places("x", office="SAM", limit=1)
     assert [r["name"] for r in page1["results"]] == ["A"]
     with pytest.raises(CwmsToolsError) as exc:
