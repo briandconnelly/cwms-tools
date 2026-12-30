@@ -184,7 +184,8 @@ def _fail_on_real_network(
         yield
     finally:
         _network_allowed[0] = False
-        blocked = sorted(set(_blocked_hosts))
-        _blocked_hosts.clear()
+        blocked = set()
+        while _blocked_hosts:  # one at a time: a background thread may still be adding
+            blocked.add(_blocked_hosts.pop())
     if blocked:
-        pytest.fail(f"test tried to reach the network: {', '.join(blocked)}; stub the call")
+        pytest.fail(f"test tried to reach the network: {', '.join(sorted(blocked))}; stub the call")

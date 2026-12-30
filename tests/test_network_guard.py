@@ -14,8 +14,8 @@ def test_a_real_request_is_refused_and_recorded() -> None:
     session = requests.Session()
     session.trust_env = False  # a proxy would be the host looked up
     with pytest.raises(requests.ConnectionError):
-        session.get("https://cwms-data.usace.army.mil/", timeout=5)
-    assert set(conftest._blocked_hosts) == {"cwms-data.usace.army.mil"}
+        session.get("https://cda.invalid/", timeout=5)
+    assert set(conftest._blocked_hosts) == {"cda.invalid"}
     conftest._blocked_hosts.clear()  # expected here, so not a failure at teardown
 
 
