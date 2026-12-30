@@ -60,24 +60,39 @@ verify whether that series is observed, computed or forecast, so check the `ts_i
 
 ### Agent Plugin
 
-This repository is also a portable
+This repository is a portable
 [Agent Plugin](https://agent-plugins.org/specification) (spec 1.1.0), defined by
-`plugin.json` and `mcp.json` at the repo root. Any Agent Plugins-compatible
-client can load it directly; it launches the MCP server via `uv run` against
-the repository's `uv.lock`, so [uv](https://docs.astral.sh/uv/) must be
-installed and on your `PATH`.
+`plugin.json` and `mcp.json` at the repo root. It launches the MCP server via
+`uv run` against the repository's `uv.lock`, so
+[uv](https://docs.astral.sh/uv/) must be installed and on your `PATH`.
 
-### Claude Code plugin
+In **Antigravity**:
+
+```bash
+agy plugin install https://github.com/briandconnelly/cwms-tools
+```
+
+(Or from a local clone: `agy plugin install ./cwms-tools`.)
+
+### Claude Code and Codex plugins
 
 The `cwms` plugin in the
 [briandconnelly-plugins](https://github.com/briandconnelly/briandconnelly-plugins)
 marketplace configures the server for you. It launches the server with `uvx`,
-so [uv](https://docs.astral.sh/uv/) must be installed and on your `PATH`. In
-Claude Code:
+so [uv](https://docs.astral.sh/uv/) must be installed and on your `PATH`.
+
+In **Claude Code**:
 
 ```text
 /plugin marketplace add briandconnelly/briandconnelly-plugins
 /plugin install cwms@briandconnelly-plugins
+```
+
+In **Codex**:
+
+```bash
+codex plugin marketplace add briandconnelly/briandconnelly-plugins
+codex plugin add cwms@briandconnelly-plugins
 ```
 
 ### Any MCP client
