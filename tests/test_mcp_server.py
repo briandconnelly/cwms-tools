@@ -494,10 +494,22 @@ def test_capabilities_document_completion_fallback():
     assert comp["discover_section_ids_via"] == "cwms://overview"
 
 
-def test_list_offices_tool_is_registered_and_matches_resource(server) -> None:
+def test_list_offices_tool_is_registered_and_matches_resource(
+    server, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#65 F2: office-code discovery needs a tool fallback for clients that
     cannot browse MCP resources — mirrors `cwms://offices` field-for-field,
     plus the `ok` every tool result carries."""
+    from cwms_tools.mcp import resources as resources_module
+
+    record = {
+        "name": "NWDM",
+        "long_name": "Missouri River Region",
+        "type": "MSCR",
+        "type_label": "division regional",
+        "reports_to": "NWD",
+    }
+    monkeypatch.setattr(resources_module.offices, "list_offices", lambda **_: ([record], False))
 
     async def go_tools():
         tools = await server.list_tools()
@@ -517,6 +529,7 @@ def test_list_offices_tool_is_registered_and_matches_resource(server) -> None:
     assert sc is not None
     branch = sc.get("result", sc)
     resource_payload = _read_json(server, "cwms://offices")
+    assert branch["offices"] == [record]
     assert branch == {"ok": True, **resource_payload}
 
 

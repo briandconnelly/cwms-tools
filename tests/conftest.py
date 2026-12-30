@@ -8,9 +8,12 @@ Live-CDA tests are marked `integration` and skipped unless `--run-integration`
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
 from collections.abc import Container, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import responses
@@ -129,3 +132,73 @@ def _no_retry_sleep(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
 
     if stub_retry_sleep_applies(request.keywords):
         monkeypatch.setattr(transport, "_sleep", lambda _s: None)
+
+
+#: Non-loopback hosts that tests tried to reach since the last check.
+_blocked_hosts: list[str] = []
+#: True only while an `integration` test runs.
+_network_allowed: list[bool] = [False]
+
+
+def _is_loopback(host: object) -> bool:
+    if isinstance(host, bytes):
+        host = host.decode()
+    if host in (None, "", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(str(host)).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_real_network() -> Iterator[None]:
+    """Refuse every non-loopback name lookup in this process.
+
+    Session-wide, so a background thread that outlives its test is still blocked.
+    """
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if _network_allowed[0] or _is_loopback(host):
+            return real(host, *args, **kwargs)
+        _blocked_hosts.append(str(host))
+        raise socket.gaierror(socket.EAI_NONAME, f"tests must not reach the network: {host}")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket, "getaddrinfo", getaddrinfo)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _private_default_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Start from an empty default cache, not the developer's own.
+
+    A warm cache answers calls a test forgot to stub, so they fail only in CI.
+    """
+    root = tmp_path_factory.mktemp("default-cache")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("cwms_tools.core.cache.user_cache_dir", lambda app, *_: str(root / app))
+        yield
+    set_cache(None)
+
+
+@pytest.fixture(autouse=True)
+def _fail_on_real_network(
+    request: pytest.FixtureRequest, _block_real_network: None
+) -> Iterator[None]:
+    """Fail a test that tried to reach the network, even if the app handled the error.
+
+    An unstubbed threshold lookup used to wait on the live CDA in the background, and
+    later tests with the same key joined it and failed instead.
+    """
+    _network_allowed[0] = "integration" in request.keywords
+    try:
+        yield
+    finally:
+        _network_allowed[0] = False
+        blocked = set()
+        while _blocked_hosts:  # one at a time: a background thread may still be adding
+            blocked.add(_blocked_hosts.pop())
+    if blocked:
+        pytest.fail(f"test tried to reach the network: {', '.join(sorted(blocked))}; stub the call")
