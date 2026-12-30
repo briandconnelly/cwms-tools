@@ -9,6 +9,8 @@ import requests
 
 from tests import conftest
 
+pytest_plugins = ["pytester"]
+
 
 def test_a_real_request_is_refused_and_recorded() -> None:
     session = requests.Session()
@@ -31,3 +33,27 @@ def test_other_hosts_are_not_loopback(host) -> None:
 
 def test_loopback_lookups_still_work() -> None:
     assert socket.getaddrinfo("127.0.0.1", 80)
+
+
+def test_a_swallowed_refusal_still_fails_its_own_test_only(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(
+        "from tests.conftest import _block_real_network, _fail_on_real_network  # noqa: F401"
+    )
+    pytester.makepyfile(
+        """
+        import contextlib
+        import socket
+
+        def test_swallowed():
+            with contextlib.suppress(OSError):
+                socket.getaddrinfo("cda.invalid", 443)
+
+        def test_clean():
+            pass
+        """
+    )
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(
+        ["*ERROR at teardown of test_swallowed*", "*tried to reach the network: cda.invalid*"]
+    )

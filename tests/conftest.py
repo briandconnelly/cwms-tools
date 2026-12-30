@@ -170,6 +170,19 @@ def _block_real_network() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _private_default_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Start from an empty default cache, not the developer's own.
+
+    A warm cache answers calls a test forgot to stub, so they fail only in CI.
+    """
+    root = tmp_path_factory.mktemp("default-cache")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("cwms_tools.core.cache.user_cache_dir", lambda app, *_: str(root / app))
+        yield
+    set_cache(None)
+
+
 @pytest.fixture(autouse=True)
 def _fail_on_real_network(
     request: pytest.FixtureRequest, _block_real_network: None
