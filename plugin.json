@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "cwms-tools",
+  "displayName": "CWMS Tools",
+  "version": "0.13.0",
+  "description": "Agent-friendly tools (MCP server and CLI) for the USACE Corps Water Management System (CWMS) Data API.",
+  "author": {
+    "name": "Brian Connelly",
+    "email": "bdc@bconnelly.net"
+  },
+  "homepage": "https://github.com/briandconnelly/cwms-tools",
+  "repository": "https://github.com/briandconnelly/cwms-tools",
+  "license": "MIT",
+  "keywords": [
+    "cwms",
+    "usace",
+    "mcp",
+    "cli",
+    "water",
+    "hydrology",
+    "agent"
+  ]
+}

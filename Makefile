@@ -1,8 +1,12 @@
-.PHONY: manifest mcpb test lint
+.PHONY: manifest plugin mcpb test lint
 
 # Regenerate the MCPB manifest from pyproject.toml + the live server's tools.
 manifest:
 	uv run python scripts/gen_manifest.py
+
+# Regenerate the Agent Plugin manifests (plugin.json, mcp.json) from pyproject.toml.
+plugin:
+	uv run python scripts/gen_plugin.py
 
 # Version read from the manifest (the source of truth that is packed).
 MCPB_VERSION := $(shell python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')

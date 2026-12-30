@@ -72,7 +72,7 @@ jobs:
           contents="$(unzip -Z1 "$BUNDLE")"
           echo "$contents"
           if echo "$contents" | grep -E -i \
-            '(^|/)(\.env|\.git/|\.github/|\.venv/|tests/|docs/|scripts/|Makefile$|prek\.toml$|cwms-overview\.md$|__pycache__/|\.coverage$|\.pytest_cache/|\.ruff_cache/)'; then
+            '(^|/)(\.env|\.git/|\.github/|\.venv/|tests/|docs/|scripts/|Makefile$|prek\.toml$|plugin\.json$|mcp\.json$|cwms-overview\.md$|__pycache__/|\.coverage$|\.pytest_cache/|\.ruff_cache/)'; then
             echo "::error::Forbidden path found in .mcpb bundle"
             exit 1
           fi
